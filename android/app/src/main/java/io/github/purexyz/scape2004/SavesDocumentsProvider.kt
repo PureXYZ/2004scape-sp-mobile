@@ -509,6 +509,10 @@ object SavesDocumentsDebug {
                     }
                     JsonArray(rows)
                 }
+                // (roots and query: what shell.mjs asks with adb's `content query` on the AVD, whose shell may; a phone's
+                // shell may not (no MANAGE_DOCUMENTS), so there it asks here, in adb's row format's columns)
+                "roots" -> rows(resolver.query(DocumentsContract.buildRootsUri(SaveDocuments.AUTHORITY), null, null, null, null))
+                "query" -> rows(resolver.query(uri(path), null, null, null, null))
                 "create" -> JsonPrimitive(relativeOf(DocumentsContract.createDocument(resolver, uri(message.string("parent") ?: ""),
                     if (message.bool("dir") == true) Document.MIME_TYPE_DIR else "application/octet-stream", message.string("name") ?: "")))
                 "write" -> {
@@ -532,5 +536,25 @@ object SavesDocumentsDebug {
                 put("error", JsonPrimitive(error.toString()))
             }
         }
+    }
+
+    /** A cursor's rows as objects of their columns (strings, numbers, null), closed after. */
+    private fun rows(cursor: Cursor?): JsonElement {
+        val rows = ArrayList<JsonElement>()
+        cursor?.use {
+            while (it.moveToNext()) {
+                rows += buildJsonObject {
+                    for (i in 0 until it.columnCount) {
+                        put(it.getColumnName(i), when (it.getType(i)) {
+                            Cursor.FIELD_TYPE_NULL -> JsonNull
+                            Cursor.FIELD_TYPE_INTEGER -> JsonPrimitive(it.getLong(i))
+                            Cursor.FIELD_TYPE_FLOAT -> JsonPrimitive(it.getDouble(i))
+                            else -> JsonPrimitive(it.getString(i))
+                        })
+                    }
+                }
+            }
+        }
+        return JsonArray(rows)
     }
 }

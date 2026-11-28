@@ -49,6 +49,30 @@ object DeviceStats {
         return if (info.lowMemory) 2 else 1
     }
 
+    /**
+     * A phone with little memory for the on-device model: Android's own low-RAM flag (Android Go), or less than
+     * [LOW_RAM_TOTAL_BYTES] in all. Bot chat starts on Rules there (the status's `local.lowRam`; web/host/host.js's
+     * default), as on a moto g (2025) with 3.7 GB the model rarely had the 1 GB it needs to load beside the game, and a
+     * reply took 6-10 s when it did (2026-11-28). On-device can still be chosen.
+     */
+    fun lowRamDevice(context: Context): Boolean {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return false
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return manager.isLowRamDevice || (info.totalMem in 1 until LOW_RAM_TOTAL_BYTES)
+    }
+
+    /** Below this in all is a low-RAM phone: a "4 GB" phone reports about 3.6-3.8 GB (totalMem), a "6 GB" one about 5.5. */
+    const val LOW_RAM_TOTAL_BYTES = 5L shl 30
+
+    /** The phone's memory in all, in MB, for the log (ActivityManager's totalMem). */
+    fun totalMB(context: Context): Long {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return 0
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.totalMem shr 20
+    }
+
     /** For a log line: "; phone: 812 MB free above the low-memory line" (iOS: DeviceStats.memorySummary). */
     fun memorySummary(context: Context): String {
         val manager = context.getSystemService(ActivityManager::class.java) ?: return ""

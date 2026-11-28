@@ -22,7 +22,9 @@ players (500 online by default), as on the iPhone.
 - To build: the requirements and the shared steps in [docs/BUILDING.md](../docs/BUILDING.md) (Node.js, the pinned Lost
   City sources, the Android SDK with NDK 30.0.16248370 and CMake 4.1.2, a JDK).
 - Developed and tested on the arm64 emulator (AVD `Medium_Phone_API_37.0`, Android 17, WebView 145), with the screen
-  tuned for a Pixel 10-class phone ([screen notes](#screen-notes)).
+  tuned for a Pixel 10-class phone ([screen notes](#screen-notes)), and tested on a phone: a moto g (2025) (Android 16,
+  3.7 GB; [docs/ANDROID.md §9](../docs/ANDROID.md#9-verified-on-a-phone-and-not-yet)). On a slower phone like that one,
+  Settings › World › **Detail: Low** makes walking much smoother.
 
 ## Build and run
 
@@ -135,7 +137,9 @@ Settings › World › **Bots** and everything about them is as on the iPhone ([
 Settings › **Bot chat** chooses who writes the bots' replies when you talk to them:
 
 - **Rules**: the bots' own answers.
-- **On-device** (the default when the app has a model): the same small language model as the iPhone's, inside the APK,
+- **On-device** (the default when the app has a model, except on a phone with 4 GB of memory or less, where Rules is:
+  there the model rarely has the 1 GB it needs to load beside the game, and a reply takes 6-10 s; it can still be
+  chosen): the same small language model as the iPhone's, inside the APK,
   run by llama.cpp on the phone's CPU (offline). On the emulator a reply takes 1.4-2.2 s; a phone's should be faster.
   The model is freed when the app goes to the background and loads again (about 1.5 s) for the next reply. While the
   phone reports it is hot (thermal status severe or worse), the bots answer with their own lines.
@@ -197,4 +201,4 @@ A Pixel 10 (2424×1080 at 420 dpi: a device pixel ratio of 2.625, its camera hol
 crisp pixel snap: every HUD pixel and game pixel 3×3 device pixels, about 808×360 of world, the HUD clear of the camera
 hole. On a real phone, check what the emulator cannot show: Gboard's height in landscape (and other keyboards, voice
 typing), the key box's layout, the haptics' strength, the chat model's speed, memory and the thermal threshold, and
-`node android/test/crisp.mjs --serial <serial>` on the phone's own screen ([docs/ANDROID.md](../docs/ANDROID.md#9-not-yet-verified-on-a-phone)).
+`node android/test/crisp.mjs --serial <serial>` on the phone's own screen ([docs/ANDROID.md](../docs/ANDROID.md#9-verified-on-a-phone-and-not-yet)).

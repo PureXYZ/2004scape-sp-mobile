@@ -115,8 +115,9 @@
         //          online at a time (a pool of about twice as many takes turns, docs/BOTS.md §4.4)
         jmod: false, // true: the character logs in as staff (level 4: the :: commands, a crown in chat); false = a normal player
         // who writes the bots' replies to you (Settings › Bot chat, docs/ARCHITECTURE.md §7.1): 'rules' (theirs alone),
-        // 'local' (the chat model in the app: the default when the app has one), 'online' (Claude, the player's own key)
-        botChat: window.LostCityNative?.lm?.local?.available === true ? 'local' : 'rules',
+        // 'local' (the chat model in the app: the default when the app has one, except on an Android phone with little
+        // memory, native's local.lowRam: 4 GB or less, docs/ANDROID.md §5.1), 'online' (Claude, the player's own key)
+        botChat: window.LostCityNative?.lm?.local?.available === true && window.LostCityNative.lm.local.lowRam !== true ? 'local' : 'rules',
         // Settings › Bot chat › Think first: the model in the app plans each reply in a short note first (offered only for
         // a model trained both ways: native's status local.think 'option'); applied at once, with every request
         botThink: BOT_THINK_DEFAULT,

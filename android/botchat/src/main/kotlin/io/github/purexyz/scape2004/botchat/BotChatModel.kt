@@ -56,6 +56,13 @@ class BotChatModel(
         fun pressureName(level: Int): String = if (level >= 4) "critical" else if (level >= 2) "warning" else "normal"
     }
 
+    /**
+     * [Android] A phone with little memory (android/llm DeviceStats.lowRamDevice: 4 GB or less): the status says
+     * `local.lowRam`, and the page's Bot chat then starts on Rules instead of On-device (web/host/host.js's default; a
+     * choice the player made stays). iOS has no such flag.
+     */
+    var lowRamDevice: Boolean = false
+
     /** The Claude key, when a request needs it (the key store; a test's stand-in). */
     var readKey: () -> String? = { keyStore.read() }
 
@@ -152,6 +159,7 @@ class BotChatModel(
             local.unavailableReason?.let { localStatus["reason"] = it }
             loadRecord.lastLoadMs?.let { localStatus["lastLoadMs"] = Math.round(it).toDouble() }
             if (restingUntilMs != null) localStatus["rest"] = "memory"
+            if (lowRamDevice) localStatus["lowRam"] = true
             val hint = ModelKeyStore.hint(readKey())
             val onlineStatus = linkedMapOf<String, Any?>("keySet" to (hint != null), "model" to OnlineModel.MODEL)
             hint?.let { onlineStatus["hint"] = it }

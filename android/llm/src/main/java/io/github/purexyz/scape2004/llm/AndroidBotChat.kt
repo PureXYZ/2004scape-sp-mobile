@@ -291,6 +291,10 @@ class AndroidBotChat private constructor(
             model.timer = MainThread
             model.phonePressure = { DeviceStats.pressureLevel(app) }
             model.memorySummary = { DeviceStats.memorySummary(app) }
+            model.lowRamDevice = DeviceStats.lowRamDevice(app)
+            if (model.lowRamDevice && local.available) {
+                log.info("lm", "a low-memory phone (${DeviceStats.totalMB(app)} MB): Bot chat starts on Rules (On-device can be chosen)")
+            }
             return AndroidBotChat(app, model, keyStore, ThermalGate(app), log, debug)
         }
     }

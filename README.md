@@ -124,7 +124,7 @@ Settings opens from the ⚙ button. The defaults:
 | | Jmod (staff commands and the crown) | Off |
 | | Bots: Off, 25, 50, 100, 250, 500, 750, 1000 | 500 |
 | | Detail High / Low | High |
-| Bot chat | Chat model: Rules, On-device, Claude online; Think first; Bots' own talk: Rules, Model | On-device (Rules without a model), Think first On, Bots' own talk Rules |
+| Bot chat | Chat model: Rules, On-device, Claude online; Think first; Bots' own talk: Rules, Model | On-device (Rules without a model, and on an Android phone with 4 GB of memory or less), Think first On, Bots' own talk Rules |
 
 World settings apply when you tap **Restart** in that category (online they are the server's: only Detail stays).
 Settings › About shows the version and
@@ -167,8 +167,10 @@ always the bots' own logic.
 
 - **Rules:** the bots' scripted lines.
 - **On-device** (the default in the full app): a small language model (Qwen3.5 0.8B, fine-tuned on 2004-style chat)
-  runs on the phone, offline. A reply takes about a second; if the phone gets hot, the
-  bots fall back to their own lines. **Think first** lets the model plan each reply in a short hidden note first,
+  runs on the phone, offline. A reply takes about a second on an iPhone; if the phone gets hot, the
+  bots fall back to their own lines. On an Android phone with 4 GB of memory or less, Rules is the default: the model
+  needs about 1 GB free beside the game, and on such a phone (a moto g (2025)) it rarely had it and took 6-10 s a
+  reply. You can still choose On-device there. **Think first** lets the model plan each reply in a short hidden note first,
   which is a little slower. If you install the full app over the lite one, your choice is kept: pick **On-device**
   here yourself.
 - **Bots' own talk** (Rules or Model; Rules for now): with Model, the on-device model also words the bots' talk
@@ -200,6 +202,11 @@ Android's backup.
 run at 50 fps, but expect more battery use and warmth on long sessions at 500 or more (Settings › World says so too).
 Lower Settings › World › Bots, then tap **Restart to apply**, if the phone gets warm.
 
+**The game stutters when I walk.** On a slower phone, set Settings › World › **Detail: Low**, then tap **Restart to
+apply**. The world loses its ground decorations (rugs and the like) and some floor texture, and walking gets much
+smoother: on a moto g (2025) with 500 bots, frames over 50 ms went from about 110 to 7 a minute while walking, and
+standing went from 43 to 49 fps. Fewer bots help too.
+
 **Can I play online with friends?** Yes, on a Lost City server one of you runs, at home or on the internet: see
 [online mode](docs/ONLINE.md). Lost City's official worlds are not supported (their client and rules allow no other).
 
@@ -208,7 +215,8 @@ Lower Settings › World › Bots, then tap **Restart to apply**, if the phone g
 **Why is the app so big?** The on-device chat model is about 530 MB of the full download. The lite builds leave it out.
 
 **Which devices are supported?** iPhones on iOS 18.4 or later, and Android 11 or later on arm64. It has been tested on
-an iPhone 13 mini (iOS 27), the iOS simulator and the Android emulator. iPads are supported too.
+an iPhone 13 mini (iOS 27), a moto g (2025) (Android 16), the iOS simulator and the Android emulator. iPads are
+supported too.
 
 ## Build from source
 

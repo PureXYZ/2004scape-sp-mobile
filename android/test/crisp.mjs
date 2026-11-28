@@ -225,7 +225,9 @@ try {
     const view = await page.eval(`(() => ({ dpr: devicePixelRatio, zoom: Number(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')), snapped: document.documentElement.classList.contains('ui-snapped'), hudZoom: document.getElementById('hud-ui').style.zoom, hudTransform: document.getElementById('hud-ui').style.transform, vw: innerWidth, vh: innerHeight }))()`);
     results.view = view;
     const k = Math.round(view.zoom * view.dpr);
-    check('the page snaps the HUD to a whole number of device px per HUD px (html.ui-snapped, zoom × dpr = 3)', view.snapped && Math.abs(view.zoom * view.dpr - 3) < 1e-9, view);
+    // (the nearest whole number, host.js snapZoom: 3 at the emulator's and a Pixel 10's 2.625, 2 at a moto g (2025)'s 1.75)
+    const wholePx = Math.round(view.dpr);
+    check(`the page snaps the HUD to a whole number of device px per HUD px (html.ui-snapped, zoom × dpr = ${wholePx})`, view.snapped && Math.abs(view.zoom * view.dpr - wholePx) < 1e-9, view);
 
     // ---- the tab icons: 1:1 sprites centred on their slabs
     const tabs = await page.eval(`[...document.querySelectorAll('#hud-tabs .tab[data-tab]')].filter(t => !t.classList.contains('unavailable') && !t.hidden).map(t => {

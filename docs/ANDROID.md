@@ -376,6 +376,7 @@ loop) in C++. Its checks are iOS's: `android/test/native/lm-harness.mjs` runs th
 | Load log | `… 99 on the GPU, 2 threads)` | `… 0 on the GPU, 2 threads, mmap)` or `…, read: not 32-byte aligned in the APK)` |
 | llama log | | debug output, not info: `repack: repack tensor` (one per weight at every load; iOS never repacks), `create_tensor: loading tensor` and `llama_graph_n_input_tensors:` (about 950 lines a load; iOS's filter still lets those two through) |
 | Key box text | "…stays in this iPhone's Keychain…" | "…stays encrypted on this phone…" (native `KeyEntryDialog`, `FLAG_SECURE`) |
+| Low-memory phones | none (an iPhone 13 mini's 4 GB runs the model on Metal, its weights mapped) | `DeviceStats.lowRamDevice` (`ActivityManager.isLowRamDevice`, or `totalMem` under 5 GiB: a "4 GB" phone reports 3.6-3.8 GB): the status says `local.lowRam: true` and the page's Bot chat starts on Rules when no choice is stored (host.js `DEFAULT_SETTINGS.botChat`); the log says `a low-memory phone (N MB): Bot chat starts on Rules`. On a moto g (2025), 3.7 GB, 2026-11-28: 0.95-1.4 GB free with the game, so the 1 GB load check (`minFreeToLoad`) mostly refused; loaded, 4-6 s to load, prompts at about 40 tokens/s (a reply 6-10 s, 4 threads no faster) |
 
 ### 5.2 In the app (`LmComponent`)
 
@@ -462,6 +463,13 @@ botChat.host = object : AndroidBotChat.Host {
 | Memory, model loaded (mmap) | anonymous RSS about 680 MB, PSS about 1.15 GB (of which the mapped APK about 0.5 GB, clean); read mode: anonymous about 885 MB, PSS about 860 MB | |
 | Compute buffer | 43.16 MiB (`n_outputs_max` 1) | |
 | A pause inside a prompt | stops in 4-8 ms | |
+
+On a phone, a moto g (2025) (MediaTek Dimensity 6300: 2 Cortex-A76 + 6 A55, 3.7 GB, Android 16; 2026-11-28, lm.mjs and
+the bench's `generate`): load 4.1-6.4 s (mmap); prompts 34-45 tok/s (21 the first after a load); generation 9-12 tok/s; a
+plain reply 6.1-7.3 s, with the note 8.1-10.3 s (so with Think first some replies outlast the engine's 9 s and the bot
+says its own line); the first reply after the background 11.9 s (load 4.5 s). 3 or 4 threads are no faster than 2 (the
+prompt stays at about 42 tok/s) and often could not load at all: with the game running the phone had 0.95-1.4 GB free,
+and the load needs 1 GB (`minFreeToLoad`). So Bot chat starts on Rules on such a phone (§5.1, Low-memory phones).
 
 ## 6. The crisp pixel snap
 
@@ -634,16 +642,48 @@ How the test tools work:
   `android/build/web/Game` or `app-debug.apk` (the normal ones are set aside for the build and put back before the run;
   an interrupted build is put right by the next).
 
-## 9. Not yet verified on a phone
+## 9. Verified on a phone, and not yet
 
-Everything above was checked on the emulator. What only a phone can show, and has not been checked on one yet: the IME heights, OEM keyboards and voice typing (composing
-IMEs), a hardware keyboard attached while typing and the gesture-navigation swipe-down; the 560 dp threshold and Gboard's
-full-screen editor in the key's box; the haptic scales and the Touch feedback intensity levels; the chat model's timings,
-memory, threads (2/3/4) and the SEVERE thermal threshold; whether a real GPU takes the rect of changed pixels that iOS
-sends better than the emulator (client patch 0026 sends Android whole frames because of the emulator, which draws with
-software GL: SwiftShader through ANGLE); the crisp snap on a phone's own screen, such as a Pixel 10's
-2424×1080 with its camera hole (crisp.mjs); Auto Backup (bmgr), a full disk (ENOSPC) and a failed main-frame load (not provoked on the emulator
-either). The chat model's bench (`app-test.mjs --lm-bench`) runs on the emulator, but its numbers only mean something
-on the phone. Online mode: the local network prompt and a server on a real Wi-Fi network (the emulator reached the
-Mac's engine through `adb reverse`, and 10.0.2.2 for the `lan` phase), a mobile network, and a socket left behind for
-minutes by a phone that suspends the app more firmly than the emulator.
+**A moto g (2025)** (MediaTek Dimensity 6300, Mali-G57, 3.7 GB, 720×1604 at 280 dpi (DPR 1.75), 60/90/120 Hz, a camera
+cutout, Android 16, WebView 140, Gboard, 3-button navigation), over wireless adb, 2026-11-28: `all.mjs --skip drive`
+(drive is for emulators: it clears the app's data) passes, with the tests made for a phone:
+
+- keyboard.mjs: Gboard's keys are tapped where its window is (`dumpsys window InputMethod`: x 70-1520 of 1604 there,
+  between the cutout and the navigation bar), and with 3-button navigation the hide key checked is the navigation bar's
+  (Gboard draws none); smoke.mjs and keyboard.mjs turn a phone with `wm fixed-to-user-rotation enabled` (a sensorLandscape
+  activity ignores user_rotation otherwise) and put its rotation settings back; keyboard.mjs turns off again an IME the
+  system enabled itself while every one was off (Google's autofill IME).
+- shell.mjs: the vibrator's tier is what `dumpsys vibrator_manager` says it supports (the moto g: predefined effects, no
+  primitives); a phone's shell cannot call the provider (`adb shell content` fails: "Error while accessing provider"), so
+  the provider phase calls it through the app's own ContentResolver (DEBUG `documents` roots/list/query/read/write) and
+  the files phase still checks DocumentsUI, the real outside caller; the launcher's app list is opened with a swipe for a
+  portrait launcher too; the filmed hand-over holds the cover up to 2.6 s where a frame takes long (from 3 s native's own
+  watchdog uncovers) and is skipped, said why, where a frame takes over 0.6 s (wireless adb: about 1 s for a raw 4.6 MB
+  screencap; connect with USB to film it).
+- lm.mjs: on a low-memory phone Rules is the default (§5.1) and the run chooses On-device; the phone's cached apps are let
+  go before the warm-up; on a slow phone (the warm-up load over 3 s) the requests get 30 s instead of the engine's 9, and
+  the run prints the replies' times; the memory warning is checked last (it starts the model's 10-minute rest).
+
+Seen on it: the IME heights (Gboard landscape 247 dp, the bar above), real taps for login, the password field, Go, chat
+and Send; the safe area following the cutout to either side (40 dp); the Files app's 2004Scape root; the Moto launcher's
+icon; the haptics on predefined effects; the chat model's timings and memory (§5.4); the thermal status stayed nominal.
+Rendering (app-test `--soak`, 2 runs each, the display mostly at 120 Hz):
+
+| | Detail High (default) | Detail Low |
+|---|---|---|
+| Title | 51 fps | 51 fps |
+| Lumbridge standing / walking (0 bots) | 51 / 40 fps; walking 45 frames a minute over 50 ms | 51 / 45 fps; walking none over 50 ms |
+| Varrock West, 500 bots, standing / walking | 43 / 37 fps; 70 / 113 frames a minute over 50 ms | 49.5 / 40 fps; 3 / 7 over 50 ms |
+| Memory, 500 bots | the renderer 410-465 MB, the app about 210 MB | the renderer 360-380 MB |
+
+Walking is held by the CPU (the 3D draw about 20 ms a frame on one core, the renderer's main thread at a full core), not
+by the GPU: no frame took 100 ms or more (the emulator's canvas rate-limiter stalls do not happen on the phone's GPU, so
+client patch 0026's whole frames are fine there). Detail: Low is the README's advice for a slower phone.
+
+Not yet verified on a phone: OEM keyboards and voice typing (composing IMEs), a real hardware keyboard and the
+gesture-navigation swipe-down; the Touch feedback intensity levels as felt; the SEVERE thermal threshold reached for real
+(only the override); the filmed cover hand-over over USB; Auto Backup (bmgr), a full disk (ENOSPC) and a failed
+main-frame load (not provoked on the emulator either); a Pixel 10's screen (2424×1080) and GPU. Online mode: the local
+network prompt and a server on a real Wi-Fi network (the emulator reached the Mac's engine through `adb reverse`, and
+10.0.2.2 for the `lan` phase), a mobile network, and a socket left behind for minutes by a phone that suspends the app
+more firmly than the emulator.

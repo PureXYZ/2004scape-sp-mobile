@@ -244,6 +244,12 @@ class BotChatModelTest {
         assertEquals("…abcd", online["hint"])
         assertEquals("claude-haiku-5-5", online["model"])
 
+        // [Android] a low-memory phone: the status says so (the page's Bot chat then starts on Rules)
+        main.run { chat.lowRamDevice = true }
+        @Suppress("UNCHECKED_CAST") val lowRam = main.run { chat.status }["local"] as Map<String, Any?>
+        assertEquals(listOf("available", "loaded", "think", "name", "bytes", "lowRam"), lowRam.keys.toList())
+        assertEquals(true, lowRam["lowRam"])
+
         key = null
         val none = model(info = null)
         @Suppress("UNCHECKED_CAST") val noModel = main.run { none.status }["local"] as Map<String, Any?>

@@ -57,6 +57,12 @@ function check(name, ok, detail = '') {
     return !!ok;
 }
 
+/** A check this device or link cannot make (said why; neither passed nor failed, listed in results.skipped). */
+function skip(name, why) {
+    (results.skipped ??= []).push({ name, why });
+    console.log(`--  ${name} — skipped: ${why}`);
+}
+
 function shot(name) {
     const file = path.join(OUT, `${String(++shotIndex).padStart(2, '0')}-${name}.png`);
     d.screenshot(file);
@@ -145,12 +151,45 @@ function vibrations() {
 
 const audioFocusHolders = () => (d.adbQuiet('shell', 'dumpsys', 'audio').split(/Audio Focus stack entries/)[1] ?? '').split(/\n\s*\n/)[0];
 
-/** Documents over adb `content` (the shell is an outside caller with MANAGE_DOCUMENTS, as DocumentsUI). */
+/**
+ * Documents over adb `content`: on the AVD the shell is an outside caller with MANAGE_DOCUMENTS, as DocumentsUI. A retail
+ * phone's shell cannot call the provider (a moto g (2025): "Error while accessing provider"), so there the same calls go through the
+ * app's own ContentResolver (DEBUG documents: roots, list, query, read, write), answered in adb's row format; the files
+ * phase still checks the real outside caller, DocumentsUI. `viaApp` is decided at the provider phase.
+ */
+let via = null;
+function viaApp() {
+    // (the shell's answer is the root's row on the AVD; a moto g (2025) on Android 16 prints only an error on stderr,
+    // "Error while accessing provider", the system's permission check throwing a NullPointerException for the shell)
+    via ??= !/^Row: 0 /m.test(d.adbQuiet('shell', 'content', 'query', '--uri', `content://${AUTHORITY}/root`));
+    return via;
+}
 const documentUri = relative => `content://${AUTHORITY}/document/${encodeURIComponent(relative ? `root/${relative}` : 'root')}`;
 const childrenUri = relative => `${documentUri(relative)}/children`;
-const contentQuery = uri => d.adbQuiet('shell', 'content', 'query', '--uri', uri);
-const contentRead = relative => execFileSync(ADB, ['-s', SERIAL, 'exec-out', 'content', 'read', '--uri', documentUri(relative)]);
-function contentWrite(relative, bytes) {
+const adbRows = rows => (Array.isArray(rows) ? rows : []).map((row, i) => `Row: ${i} ${Object.entries(row).map(([k, v]) => `${k}=${v === null ? 'NULL' : v}`).join(', ')}`).join('\n');
+async function contentQuery(uri) {
+    if (!viaApp()) return d.adbQuiet('shell', 'content', 'query', '--uri', uri);
+    const doc = uri.startsWith(`content://${AUTHORITY}/document/`) ? decodeURIComponent(uri.slice(`content://${AUTHORITY}/document/`.length)) : null;
+    const relative = doc?.replace(/\/children$/, '').replace(/^root\/?/, '') ?? '';
+    const reply = !doc ? await debug('documents', { op: 'roots' })
+        : doc.endsWith('/children') ? await debug('documents', { op: 'list', path: relative })
+        : await debug('documents', { op: 'query', path: relative });
+    if (!reply?.ok) return `Error: ${reply?.error ?? 'no reply'}`;
+    // (list's rows are {name, mime, size, flags}: in adb's columns)
+    const rows = doc?.endsWith('/children') ? reply.value.map(r => ({ _display_name: r.name, mime_type: r.mime, _size: r.size, flags: r.flags })) : reply.value;
+    return adbRows(rows);
+}
+async function contentRead(relative) {
+    if (!viaApp()) return execFileSync(ADB, ['-s', SERIAL, 'exec-out', 'content', 'read', '--uri', documentUri(relative)]);
+    const reply = await debug('documents', { op: 'read', path: relative });
+    return Buffer.from(reply?.ok ? reply.value : '');
+}
+async function contentWrite(relative, bytes) {
+    if (viaApp()) {
+        // (the test's saves are text: the op writes a string)
+        await debug('documents', { op: 'write', path: relative, text: bytes.toString() });
+        return;
+    }
     // (adb shell content write reads the bytes from its stdin)
     execFileSync(ADB, ['-s', SERIAL, 'shell', 'content', 'write', '--uri', documentUri(relative)], { input: bytes });
 }
@@ -187,7 +226,13 @@ try {
         await debug('haptics'); // (clears the list)
         const state = await debug('haptics-state');
         results.measures.haptics = state;
-        check('haptics: the vibrator plays composition primitives (the AVD has a HAL vibrator)', state?.tier === 'composition' && state.hasVibrator === true, JSON.stringify(state));
+        // the tier the vibrator itself allows (dumpsys vibrator_manager): compositions with CLICK and TICK primitives (the
+        // AVD's HAL vibrator), else the predefined effects (a moto g (2025): supportedPrimitives = [], effects CLICK, TICK,
+        // HEAVY_CLICK, DOUBLE_CLICK), else the view's feedback (HapticTable.tier)
+        const vibrator = d.adbQuiet('shell', 'dumpsys', 'vibrator_manager');
+        const listed = key => (new RegExp(`${key} = \\[([^\\]]*)\\]`).exec(vibrator)?.[1] ?? '').split(',').map(x => x.trim());
+        const expectedTier = ['CLICK', 'TICK'].every(p => listed('supportedPrimitives').includes(p)) ? 'composition' : ['CLICK', 'TICK', 'HEAVY_CLICK', 'DOUBLE_CLICK'].every(e => listed('supportedEffects').includes(e)) ? 'predefined' : 'feedback';
+        check(`haptics: the vibrator plays ${expectedTier === 'composition' ? 'composition primitives' : expectedTier === 'predefined' ? 'predefined effects (it has no primitives)' : "the view's feedback"} (what dumpsys vibrator_manager says it supports)`, state?.tier === expectedTier && state.hasVibrator === true, JSON.stringify({ ...state, expectedTier }));
         check('haptics: LostCityNative.haptics is true, so the page shows Settings › Vibration', await page.eval(`window.LostCityNative.haptics === true && document.getElementById('vibration-row').hidden === false`));
         const since = d.adbQuiet('shell', "date '+%m-%d %H:%M:%S.%3N'").trim(); // (the history's own time format)
         d.clearLog();
@@ -364,9 +409,17 @@ try {
 
         // 3. the hand-over, filmed: a reload with 250 bots (the page's loader stays up for seconds), the cover held 1.2 s
         //    after the page's loader-drawn (DEBUG cover-hold), the last frame of the cover against the first of the page
+        //    (held longer where one frame takes long: a raw screencap is 4.6 MB, about 1.2 s a frame over wireless adb,
+        //    where the 1.2 s hold could fall between two frames; so 3.5 frames' time where it can)
+        const frameStart = Date.now();
+        screencap(d);
+        const frameMs = Date.now() - frameStart;
+        // (at most 2.6 s: from 3 s on native's own watchdog uncovers, "no `ready` from the page 3 s after load")
+        const holdMs = Math.min(2600, Math.max(1200, Math.ceil(frameMs * 3.5)));
+        if (holdMs > 1200) console.log(`   (a frame takes ${frameMs} ms here: the cover is held ${holdMs} ms)`);
         await post({ type: 'settings', values: { bots: 250 } });
-        await debug('cover-hold', { ms: 1200 });
-        const handover = await filmHandover(regions);
+        await debug('cover-hold', { ms: holdMs });
+        const handover = await filmHandover(regions, holdMs);
         results.measures.handover = handover.summary;
         if (handover.cover && handover.page) {
             const parts = {};
@@ -381,6 +434,10 @@ try {
             const text = Object.entries(parts).map(([k, v]) => `${k} ${v.differing}/${v.pixels}`).join('; ');
             console.log(`   hand-over: cover frame ${handover.cover.ms} ms before the uncover, page frame ${handover.page.ms} ms after: ${text}`);
             check('cover: the hand-over changes no pixel of the bar\'s frame, its text\'s glyphs and the caption (the fill moves with the page\'s progress)', parts.barFrame.differing === 0 && glyphs.differing === 0 && parts.caption.maxDelta <= 1, text);
+        } else if (frameMs > 600) {
+            // over wireless adb a raw frame (4.6 MB) takes about a second: the page's own loader (a phone boots in about
+            // 2 s) is gone before a frame after the uncover comes; over USB a frame takes about 0.15 s
+            skip('cover: the hand-over changes no pixel of the bar\'s frame, its text\'s glyphs and the caption', `a frame takes ${frameMs} ms over this connection (wireless adb?): ${JSON.stringify(handover.summary)}; connect the phone with USB to film it`);
         } else {
             check('cover: the hand-over was filmed (a cover frame and a page frame)', false, JSON.stringify(handover.summary));
         }
@@ -409,32 +466,33 @@ try {
 
     // ------------------------------------------------------------------------------------------------ provider
     if (wanted('provider')) {
-        const root = contentQuery(`content://${AUTHORITY}/root`);
+        if (viaApp()) console.log('   (adb\'s shell may not call the provider here: the app\'s own ContentResolver makes the calls)');
+        const root = await contentQuery(`content://${AUTHORITY}/root`);
         check('provider: one root, "2004Scape" (Characters and the bots\' world)', /root_id=saves, document_id=root, title=2004Scape, summary=Characters and the bots' world/.test(root), root.trim());
         // a save written as the engine writes it (the router's PUT with X-LC-Body)
         const name = `shell${Date.now() % 100000}`;
         const first = Buffer.from(`first version of ${name} `.repeat(20));
         const put = async (relative, bytes) => page.eval(`fetch('save/${relative}', { method: 'PUT', headers: { 'X-LC-Body': ${JSON.stringify(bytes.toString('base64url'))}, 'X-LC-Length': '${bytes.length}' } }).then(r => r.status)`);
         check('provider: the game writes players/main/<name>.sav (router PUT)', (await put(`players/main/${name}.sav`, first)) === 204);
-        const top = names(contentQuery(childrenUri('')));
-        const mainList = contentQuery(childrenUri('players/main'));
+        const top = names(await contentQuery(childrenUri('')));
+        const mainList = await contentQuery(childrenUri('players/main'));
         check('provider: the root lists players; players/main lists the save with its size', top.includes('players') && names(mainList).includes(`${name}.sav`) && mainList.includes(`_size=${first.length}`), `${top.join(', ')} | ${names(mainList).join(', ')}`);
-        check('provider: content read gives the save\'s bytes', contentRead(`players/main/${name}.sav`).equals(first));
+        check('provider: content read gives the save\'s bytes', (await contentRead(`players/main/${name}.sav`)).equals(first));
         const second = Buffer.from(`second version of ${name} `.repeat(25));
-        contentWrite(`players/main/${name}.sav`, second);
-        const written = await waitFor(() => contentRead(`players/main/${name}.sav`).equals(second), 5000, 300);
+        await contentWrite(`players/main/${name}.sav`, second);
+        const written = await waitFor(async () => (await contentRead(`players/main/${name}.sav`)).equals(second), 5000, 300);
         const listing = ls('players/main');
         const bak = new RegExp(`\\s${first.length}\\s.*${name}\\.sav\\.bak`).test(listing);
         check('provider: a write from outside goes through SaveStore: the new bytes, the old as .bak', written.ok && bak, listing.trim().replace(/\n/g, ' | '));
         const gameSees = await page.eval(`fetch('save/players/main/${name}.sav').then(r => r.text())`);
         check('provider: the game reads what the Files app wrote', gameSees === second.toString());
         d.clearLog();
-        contentWrite(`players/main/${name}.sav`, second);
+        await contentWrite(`players/main/${name}.sav`, second);
         await waitLog(/from the Files app/, 4000);
         check('provider: writing the same bytes again leaves the .bak alone', d.log().some(line => line.includes(`wrote players/main/${name}.sav from the Files app (${second.length} B, unchanged)`)) && new RegExp(`\\s${first.length}\\s.*${name}\\.sav\\.bak`).test(ls('players/main')));
         d.adbQuiet('shell', 'run-as', PKG, 'touch', `files/Documents/players/main/.${name}.sav.1234.tmp`);
-        const hidden = contentQuery(childrenUri('players/main'));
-        const hiddenDoc = contentQuery(documentUri(`players/main/.${name}.sav.1234.tmp`));
+        const hidden = await contentQuery(childrenUri('players/main'));
+        const hiddenDoc = await contentQuery(documentUri(`players/main/.${name}.sav.1234.tmp`));
         check('provider: hidden temp files are neither listed nor opened', !/\.tmp/.test(hidden) && !/_display_name/.test(hiddenDoc), hiddenDoc.trim().split('\n')[0]);
         d.adbQuiet('shell', 'run-as', PKG, 'rm', `files/Documents/players/main/.${name}.sav.1234.tmp`);
 
@@ -470,7 +528,7 @@ try {
         // the README's restore: delete <name>.sav (beside its .bak, so removed outright and the .bak kept), rename the .bak
         await docs('delete', { path: `players/main/${name}.sav` });
         const restored = await docs('rename', { path: `players/main/${name}.sav.bak`, name: `${name}.sav` });
-        check('provider: deleting a save keeps the .bak beside it; renaming <name>.sav.bak restores the previous save', restored?.value === `players/main/${name}.sav` && contentRead(`players/main/${name}.sav`).equals(first), JSON.stringify(restored));
+        check('provider: deleting a save keeps the .bak beside it; renaming <name>.sav.bak restores the previous save', restored?.value === `players/main/${name}.sav` && (await contentRead(`players/main/${name}.sav`)).equals(first), JSON.stringify(restored));
         results.saveName = name;
     }
 
@@ -491,7 +549,7 @@ try {
         shot('files-players-main');
         check(`files: players/main/${name}.sav is listed in the Files app`, opened && listed.ok);
         // a save written while the Files app shows the folder appears by itself (SaveStore.onChange → notifyChange)
-        contentWrite(`players/main/${name}-notify.sav`, Buffer.from('written while the Files app looks'));
+        await contentWrite(`players/main/${name}-notify.sav`, Buffer.from('written while the Files app looks'));
         const appeared = await waitFor(() => d.uiDump().includes(`text="${name}-notify.sav"`), 20000, 600);
         shot('files-notified');
         check('files: a save written meanwhile appears without a refresh (change notification)', appeared.ok, `${appeared.ms} ms (DocumentsUI reloads a few seconds after the notification)`);
@@ -512,10 +570,17 @@ try {
         d.adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
         await sleep(1500);
         let tries = 0;
+        // (a swipe up the middle of the home screen opens the app list: the AVD's launcher turns to landscape with the
+        // test's user rotation; a phone's (the Moto launcher) stays portrait, so the swipe is made for the screen's
+        // natural size too)
+        const natural = /(\d+)x(\d+)/.exec(d.adbQuiet('shell', 'wm', 'size').split('\n').filter(l => /size/.test(l)).at(-1) ?? '')?.slice(1).map(Number) ?? [1080, 2400];
+        const [nw, nh] = [Math.min(...natural), Math.max(...natural)];
+        const portrait = [nw >> 1, Math.round(nh * 0.8), nw >> 1, Math.round(nh * 0.2)].map(String);
+        const swipes = d.emulator ? [portrait, ['1200', '1000', '1200', '150']] : [['1200', '1000', '1200', '150'], portrait]; // (the first used: [1])
         const found = await waitFor(() => {
             // the app list: the all-apps key, else a swipe up on the home screen
             if (tries++ % 3 === 0) d.adbQuiet('shell', 'input', 'keyevent', tries === 1 ? 'KEYCODE_ALL_APPS' : 'KEYCODE_HOME');
-            else if (tries % 3 === 2) d.adbQuiet('shell', 'input', 'swipe', '1200', '1000', '1200', '150', '300');
+            else if (tries % 3 === 2) d.adbQuiet('shell', 'input', 'swipe', ...swipes[(tries >> 1) % 2], '300');
             const xml = d.uiDump();
             const node = (xml.match(/<node [^>]*>/g) ?? []).find(n => /(text|content-desc)="2004Scape"/.test(n) && /bounds=/.test(n));
             return node ? /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node).slice(1).map(Number) : null;
@@ -556,7 +621,7 @@ try {
     results.finished = new Date().toISOString();
     results.failures = failures;
     fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 1));
-    console.log(`\n${results.checks.length - failures}/${results.checks.length} checks passed; screenshots and results.json in ${path.relative(process.cwd(), OUT) || OUT}`);
+    console.log(`\n${results.checks.length - failures}/${results.checks.length} checks passed${results.skipped?.length ? ` (${results.skipped.length} skipped)` : ''}; screenshots and results.json in ${path.relative(process.cwd(), OUT) || OUT}`);
     process.exitCode = failures ? 1 : 0;
 }
 
@@ -607,14 +672,14 @@ function logTime(lines, pattern) {
 }
 
 /** A reload filmed: the cover (held by cover-hold) over the page's loader, then the page's loader alone. */
-async function filmHandover(regions) {
+async function filmHandover(regions, holdMs = 1200) {
     d.clearLog();
     const camera = startCamera();
     try {
         await sleep(200);
         // (the reply can lose the race with the reload it starts: "Inspected target navigated or closed")
         await debug('reload').catch(() => null);
-        await sleep(6500);
+        await sleep(5300 + holdMs); // (the page's loader, the hold, then a few frames of the page's loader alone)
     } finally {
         await camera.stop();
     }

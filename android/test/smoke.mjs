@@ -199,11 +199,7 @@ async function saveNow(label) {
  * an activity that does not follow the sensor obeys.
  */
 function rotate(to) {
-    if (SERIAL.startsWith('emulator-')) {
-        d.adbQuiet('emu', 'sensor', 'set', 'acceleration', to === 'reverse' ? '-9.81:0:0' : '9.81:0:0');
-    } else {
-        d.adbQuiet('shell', 'settings', 'put', 'system', 'user_rotation', to === 'reverse' ? '3' : '1');
-    }
+    d.rotate(to);
 }
 
 const files = folder => d.adbQuiet('shell', 'run-as', PKG, 'ls', '-l', `files/Documents/${folder}`);
@@ -222,6 +218,7 @@ const USER = `smoke${Date.now() % 100000}`;
 results.user = USER;
 // the system's education sheet for immersive apps is shown once per device; mark it seen (best effort)
 d.adbQuiet('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed');
+const rotationBefore = d.rotationSettings(); // (put back at the end: a phone's own auto-rotate)
 d.adbQuiet('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0');
 d.adbQuiet('shell', 'settings', 'put', 'system', 'user_rotation', '1');
 rotate('landscape');
@@ -613,6 +610,7 @@ try {
     page?.close();
     d.adbQuiet('forward', '--remove', `tcp:${d.devtoolsPort}`);
     d.adbQuiet('shell', 'settings', 'put', 'system', 'user_rotation', '1');
+    if (!d.emulator) d.restoreRotation(rotationBefore);
     d.adbQuiet('shell', 'svc', 'power', 'stayon', 'false');
     results.finished = new Date().toISOString();
     results.failures = failures;

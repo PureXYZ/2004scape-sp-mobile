@@ -153,22 +153,35 @@ async function gboardTop() {
     return SCREEN_H - Math.round(state.imeHeight * DENSITY);
 }
 
+/**
+ * Where Gboard's window spans across the screen (px): the whole width on the AVD; on a phone in landscape it keeps out
+ * of the camera cutout and the 3-button navigation bar (a moto g (2025): x 70-1520 of 1604), so its keys are not where
+ * the screen's width would put them. From dumpsys window InputMethod's frame; the screen's width when it cannot be read.
+ */
+function gboardSpan() {
+    const frame = /\bframe=\[(\d+),\d+\]\[(\d+),\d+\]/.exec(d.adbQuiet('shell', 'dumpsys', 'window', 'InputMethod'));
+    const left = frame ? +frame[1] : 0;
+    const right = frame ? +frame[2] : SCREEN_W;
+    return right > left ? { left, width: right - left } : { left: 0, width: SCREEN_W };
+}
+
 async function gboardTap(keys) {
     const top = await gboardTop();
-    const key = SCREEN_W / 10;
+    const { left, width } = gboardSpan();
+    const key = width / 10;
     const y = row => top + GBOARD_ROWS[row] * DENSITY;
     const where = ch => {
         const rows = [['digits', '1234567890', 0.5], ['q', 'qwertyuiop', 0.5], ['a', 'asdfghjkl', 1], ['z', 'zxcvbnm', 2]];
         for (const [row, letters, offset] of rows) {
-            if (letters.includes(ch)) return [key * (letters.indexOf(ch) + offset), y(row)];
+            if (letters.includes(ch)) return [left + key * (letters.indexOf(ch) + offset), y(row)];
         }
         switch (ch) {
-            case ' ': return [SCREEN_W / 2, y('bottom')];
-            case '.': return [key * 8, y('bottom')];
-            case ',': return [key * 2, y('bottom')];
-            case '\b': return [key * 9.25, y('z')];
-            case '\n': return [key * 9.25, y('bottom')];
-            case 'hide': return [key * 0.47, y('hide')];
+            case ' ': return [left + width / 2, y('bottom')];
+            case '.': return [left + key * 8, y('bottom')];
+            case ',': return [left + key * 2, y('bottom')];
+            case '\b': return [left + key * 9.25, y('z')];
+            case '\n': return [left + key * 9.25, y('bottom')];
+            case 'hide': return [left + key * 0.47, y('hide')];
         }
         throw new Error(`no Gboard key for ${JSON.stringify(ch)}`);
     };
@@ -239,12 +252,17 @@ const DEFAULT_IME = d.adbQuiet('shell', 'settings', 'get', 'secure', 'default_in
 function restoreImes() {
     for (const ime of IMES) d.adbQuiet('shell', 'ime', 'enable', ime);
     if (DEFAULT_IME.includes('/')) d.adbQuiet('shell', 'ime', 'set', DEFAULT_IME);
+    // an IME the system enabled itself while every one was off (a phone's Google autofill IME) is turned off again
+    for (const ime of d.adbQuiet('shell', 'ime', 'list', '-s').split('\n').map(l => l.trim()).filter(l => l.includes('/'))) {
+        if (!IMES.includes(ime)) d.adbQuiet('shell', 'ime', 'disable', ime);
+    }
 }
 d.adbQuiet('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1');
 d.adbQuiet('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed');
+const rotationBefore = d.rotationSettings(); // (put back at the end: a phone's own auto-rotate)
 d.adbQuiet('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0');
 d.adbQuiet('shell', 'settings', 'put', 'system', 'user_rotation', '1');
-if (SERIAL.startsWith('emulator-')) d.adbQuiet('emu', 'sensor', 'set', 'acceleration', '9.81:0:0');
+d.rotate('landscape');
 d.adbQuiet('shell', 'svc', 'power', 'stayon', 'true');
 d.adbQuiet('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP');
 const USER = `kbd${Date.now() % 100000}`;
@@ -485,14 +503,33 @@ try {
         s = await kb();
         let events = await recorded();
         check('dismiss: the system Back closes Gboard → dismissed() (as iOS\'s hide button), keyboard.frame 0, the bar gone', events.some(e => e[0] === 'dismissed') && !s.requested && !s.barVisible && (await lastFrame())?.[1] === 0 && !(await page.eval('window.lcHost.keyboard.isShown()')) && logLines(/dismissed by the player/).length === 1, { events: events.map(e => e[0]).join(' '), log: logLines(/\[kbd\] (dismissed|ime will)/) });
-        // Gboard's own hide key
+        // Gboard's own hide key: with gesture navigation (the AVD) Gboard draws one under its left end; with 3-button
+        // navigation (a moto g (2025)) it draws none, and the navigation bar's Back turns into the hide key (∨) while a
+        // keyboard is up: that one is tapped there
+        const threeButton = d.adbQuiet('shell', 'settings', 'get', 'secure', 'navigation_mode').trim() === '0';
         await openChat('dismiss: Gboard hide');
         await record();
-        await gboardTap('hide');
+        let hideTapped = true;
+        if (threeButton) {
+            // (uiautomator does not see the bar's window: its frame from dumpsys window; Back is the third button, at
+            // the bottom of a bar at the side in landscape (a moto g: recents, home, back from the top), at the left
+            // of one along the bottom)
+            const bar = d.adbQuiet('shell', 'dumpsys', 'window', 'windows').split(/\n(?=\s*Window #)/).find(w => /NavigationBar0\}/.test(w)) ?? '';
+            const b = /\bframe=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(bar)?.slice(1).map(Number);
+            if (b && /isOnScreen=true/.test(bar)) {
+                const [x1, y1, x2, y2] = b;
+                const [x, y] = y2 - y1 > x2 - x1 ? [(x1 + x2) / 2, y1 + (y2 - y1) * 0.77] : [x1 + (x2 - x1) * 0.23, (y1 + y2) / 2];
+                d.adb('shell', 'input', 'tap', String(Math.round(x)), String(Math.round(y)));
+            } else {
+                hideTapped = false;
+            }
+        } else {
+            await gboardTap('hide');
+        }
         await waitFor(async () => !(await kb()).requested, 4000);
         await sleep(600);
         events = await recorded();
-        check('dismiss: Gboard\'s own hide key → dismissed() too', events.some(e => e[0] === 'dismissed') && !(await kb()).requested, events.map(e => e[0]).join(' '));
+        check(`dismiss: ${threeButton ? "the navigation bar's hide key (3-button navigation: Gboard has none)" : "Gboard's own hide key"} → dismissed() too`, hideTapped && events.some(e => e[0] === 'dismissed') && !(await kb()).requested, events.map(e => e[0]).join(' ') || (hideTapped ? '' : 'no navigation bar Back on screen'));
         await checkFocus('dismiss');
     }
 
@@ -693,13 +730,13 @@ try {
         shot('bar-cutout');
         await record();
         d.clearLog();
-        if (SERIAL.startsWith('emulator-')) d.adbQuiet('emu', 'sensor', 'set', 'acceleration', '-9.81:0:0');
+        d.rotate('reverse');
         await sleep(3000);
         const right = await sides();
         const turned = await kb();
         const frames = (await recorded()).filter(e => e[0] === 'frame').map(e => e[1]);
         check('cutout: turning the phone over keeps the keyboard (the IME the system takes away comes back; no dismissal, no dip)', turned.requested && turned.imeVisible && logLines(/dismissed by the player/).length === 0 && frames.every(h => h === left.covered), { frames, log: logLines(/\[kbd\] (display|ime (hidden|will|shown)|dismissed|covers)/) });
-        if (SERIAL.startsWith('emulator-')) d.adbQuiet('emu', 'sensor', 'set', 'acceleration', '9.81:0:0');
+        d.rotate('landscape');
         d.adbQuiet('shell', 'cmd', 'overlay', 'disable', CUTOUT);
         await sleep(2500);
         const near = (a, b) => Math.abs(a - b) < 1.5;
@@ -718,6 +755,7 @@ try {
     d.adbQuiet('forward', '--remove', `tcp:${d.devtoolsPort}`);
     restoreImes();
     d.adbQuiet('shell', 'settings', 'put', 'secure', 'show_ime_with_hard_keyboard', showImeBefore === 'null' || showImeBefore === '' ? '0' : showImeBefore);
+    if (!d.emulator) d.restoreRotation(rotationBefore);
     d.adbQuiet('shell', 'svc', 'power', 'stayon', 'false');
     results.finished = new Date().toISOString();
     results.failures = failures;

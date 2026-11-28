@@ -256,6 +256,14 @@ const WORKER_REQUEST = (id, prompt, timeoutMs) => `(() => {
     return true;
 })()`;
 
+/**
+ * The time given to the requests whose path is checked (Claude's failure answered by the model, a load after the
+ * background, a reload while it writes): the engine's 9 s, or on a slow phone the most native allows (30 s), measured
+ * from the first replies: on a moto g (2025) a reply takes 6-10 s and a load 4-6 s, so a load plus a reply outlasts 9 s
+ * and those requests would time out there (the bots then say their own lines), whatever the path did.
+ */
+let pathTimeoutMs = 9000;
+
 /** A request from the engine (bench prompt `promptIndex`): what native answered and what the engine got back. */
 async function ask(id, { prompt = 0, timeoutMs = 9000, wait = true } = {}) {
     const started = Date.now();
@@ -364,13 +372,20 @@ try {
             lm?.local?.available === true && lm.local.name === MODEL.name && lm.local.bytes === MODEL.bytes && lm.local.think === 'option' && lm.local.loaded === false && !('reason' in lm.local) && lm.online?.keySet === false && lm.online.model === 'claude-haiku-5-5',
             JSON.stringify(lm));
         const defaults = await page.eval('({ botChat: window.LostCityHost.settings.botChat, botThink: window.LostCityHost.settings.botThink })');
-        check('model: On-device is the default chat model with a model in the app; Think first On by default', defaults.botChat === 'local' && defaults.botThink === true, JSON.stringify(defaults));
+        // (a phone with 4 GB or less: the status says lowRam and Bot chat starts on Rules; the log says why)
+        const lowRam = lm?.local?.lowRam === true;
+        if (lowRam) {
+            check('model: a low-memory phone (lowRam in the status, the log line): Rules is the default chat model; Think first On by default', defaults.botChat === 'rules' && defaults.botThink === true && d.log().some(l => /\[lm\] a low-memory phone \(\d+ MB\): Bot chat starts on Rules/.test(l)), JSON.stringify(defaults));
+        } else {
+            check('model: On-device is the default chat model with a model in the app; Think first On by default', defaults.botChat === 'local' && defaults.botThink === true && !('lowRam' in lm.local), JSON.stringify(defaults));
+        }
         const status0 = await debug('lm-status');
         check('model: debug lm-status: the same status, no request yet', sorted(status0?.status) === sorted(lm) && status0?.counters?.requests === 0, JSON.stringify(status0));
 
         // ---- Settings › Bot chat
         await openBotChat();
         const mb = `${Math.max(1, Math.round(MODEL.bytes / 1048576))} MB`;
+        if (lowRam) await choose('local'); // (as the player would there: the rest of the run uses the model)
         let ui = await botChat();
         shot('botchat');
         check(`model: Settings › Bot chat shows the model ("${MODEL.name} · ${mb}"), On-device chosen, no key`, ui.local === `${MODEL.name} · ${mb}` && JSON.stringify(ui.on) === '["On-device"]' && ui.key === 'Not set' && ui.set === 'Set key' && !ui.remove && ui.testDisabled && ui.disabled.length === 0, JSON.stringify(ui));
@@ -388,6 +403,9 @@ try {
         await closeSettings();
 
         // ---- the warm-up when the player enters the world
+        // (a phone: its cached apps are let go first, as after a restart, so the model's load check finds the memory a
+        // phone has with the game alone; a moto g (2025), 3.7 GB, often has less than the 1 GB the load needs otherwise)
+        if (!d.emulator) d.adbQuiet('shell', 'am', 'kill-all');
         d.clearLog();
         const user = `lm${Date.now() % 100000}`;
         await login(user);
@@ -398,6 +416,13 @@ try {
         // warms it only when the player starts to chat, as e2e.mjs --lm-stub checks)
         check('model: entering the world with no load on record warms the model up (lm-warm → loaded, after status ingame)', loaded.ok && ingameAt >= 0 && loadedAt > ingameAt, strip(loaded.value));
         results.warmLoad = strip(loaded.value);
+        // (a slow phone, judged by this load: an emulator on 4 cores loads in about 1.5 s, a moto g (2025) in 4-6 s, where
+        // a reply takes 6-10 s, about the engine's 9 s: the checks of the model's own replies get 30 s there too)
+        const loadMs = Number(/loaded in (\d+) ms/.exec(loaded.value ?? '')?.[1] ?? 0);
+        if (loadMs > 3000) {
+            pathTimeoutMs = 30000;
+            console.log(`   (a slow phone: the model loaded in ${loadMs} ms; its requests get ${pathTimeoutMs / 1000} s instead of the engine's 9)`);
+        }
         const loadedStatus = await waitFor(async () => (await lastStatus())?.local?.loaded === true, 5000);
         await openBotChat();
         ui = await botChat();
@@ -410,7 +435,7 @@ try {
         const engineUrl = await attachEngine();
         check('model: the engine worker can be reached (CDP)', !!engineUrl, engineUrl ?? 'no worker');
         for (const [i, id] of [9101, 9102].entries()) {
-            const r = await ask(id, { prompt: i });
+            const r = await ask(id, { prompt: i, timeoutMs: pathTimeoutMs });
             check(`model: a reply on the device with Think first On (#${id}): a line from the model, its note written, the timings in the log`,
                 typeof r.engine?.text === 'string' && r.engine.text.length > 0 && r.engine.source === 'local' && r.raw?.timings?.think === true && r.raw.timings.noteTokens > 0 && r.raw.timings.generatedTokens > 0 && /local, think on, in \d+ ms: prompt \d+ tokens at \d+\/s, note \d+ tokens in \d+ ms, \d+ tokens at \d+\/s/.test(r.line ?? ''),
                 `"${r.engine?.text}" — ${r.line}`);
@@ -419,11 +444,16 @@ try {
         await chooseThink(false);
         await closeSettings();
         for (const [i, id] of [9103, 9104].entries()) {
-            const r = await ask(id, { prompt: i + 2 });
+            const r = await ask(id, { prompt: i + 2, timeoutMs: pathTimeoutMs });
             check(`model: a reply with Think first Off (#${id}): no note`,
                 typeof r.engine?.text === 'string' && r.engine.text.length > 0 && r.engine.source === 'local' && r.raw?.timings?.think === false && /local, think off, in \d+ ms: prompt \d+ tokens at \d+\/s, \d+ tokens at \d+\/s/.test(r.line ?? ''),
                 `"${r.engine?.text}" — ${r.line}`);
         }
+        const replyMs = results.replies.filter(r => r.id >= 9101 && r.id <= 9104).map(r => Math.round(r.raw?.timings?.totalMs ?? r.wallMs ?? 0));
+        if (Math.max(...replyMs) > 4000) pathTimeoutMs = 30000;
+        results.pathTimeoutMs = pathTimeoutMs;
+        results.replyMs = replyMs;
+        console.log(`   (the replies took ${replyMs.join(', ')} ms; the engine gives a reply 9 s${Math.max(...replyMs) > 9000 ? ': on this phone some would time out, the bots saying their own lines' : ''})`);
         check('model: what the engine gets is the reply\'s words only (no think tags, at most 80 characters)', results.replies.filter(r => r.id >= 9101 && r.id <= 9104).every(r => !/think>/.test(r.engine?.text ?? '') && (r.engine?.text ?? '').length <= 80), results.replies.map(r => r.engine?.text).join(' | '));
         const generated = await bench('generate', { system: PROMPTS[0].local.system, user: PROMPTS[0].local.user, think: true, timeoutMs: 15000 });
         check('model: the debug bench generates directly (lm-bench generate: text, timings, note)', typeof generated?.text === 'string' && generated.timings?.think === true && typeof generated.note === 'string', JSON.stringify(generated).slice(0, 300));
@@ -528,7 +558,7 @@ try {
         await waitFor(async () => (await lastStatus())?.online?.hint === '…3333', 5000);
         await closeSettings();
         d.clearLog();
-        r = await ask(9202);
+        r = await ask(9202, { timeoutMs: pathTimeoutMs });
         check('model: the mock fails (500): the on-device model answers instead (source local)', typeof r.engine?.text === 'string' && r.engine.text.length > 0 && r.engine.source === 'local' && !!logLine(/#9202 Claude failed: http 500 api_error; the on-device model answers/), `"${r.engine?.text}" — ${strip(logLine(/#9202 Claude failed/))}`);
         await openBotChat();
         await page.tapElement('#botchat-key-set');
@@ -604,22 +634,18 @@ try {
         const soundBack = (await debug('audio'))?.muted === false;
         check('model: back in front: not loaded until asked', afterHome?.status?.local?.loaded === false, JSON.stringify(afterHome?.status?.local));
         check('model: the game was muted in the background alongside the unload, and has its sound back in front', mutedInBackground && soundBack, JSON.stringify({ mutedInBackground, soundBack }));
-        r = await ask(9401, { prompt: 4 });
+        r = await ask(9401, { prompt: 4, timeoutMs: pathTimeoutMs });
         check('model: the next request loads it again and replies (the load in the log line)', r.engine?.source === 'local' && /\(load \d+ ms\)/.test(r.line ?? ''), `"${r.engine?.text}" — ${r.line}`);
-        d.clearLog();
-        d.adb('shell', 'am', 'send-trim-memory', PKG, 'RUNNING_CRITICAL');
-        const warned = await waitLog(/\[lm\] local model unloaded \(memory warning\)/, 10000);
-        check('model: a memory warning frees the model', warned.ok, strip(warned.value));
 
         // ---- an answer for a page that has gone is dropped; the next document has the status
         await openBotChat();
         await chooseThink(true);
         await closeSettings();
         d.clearLog();
-        await ask(9501, { prompt: 5, wait: false });
+        await ask(9501, { prompt: 5, wait: false, timeoutMs: pathTimeoutMs });
         await sleep(300);
         await debug('reload');
-        const dropped = await waitLog(/\[lm\] #9501 answered after the page reloaded: dropped/, 20000);
+        const dropped = await waitLog(/\[lm\] #9501 answered after the page reloaded: dropped/, pathTimeoutMs + 11000);
         check('model: an answer asked by a page that reloaded is dropped', dropped.ok, strip(dropped.value));
         await sleep(1500);
         await reconnect();
@@ -631,6 +657,15 @@ try {
         const live = await debug('lm-status');
         const withoutLoaded = status => status && { ...status, local: { ...status.local, loaded: null, lastLoadMs: null } };
         check('model: after a reload LostCityNative.lm is the current status (the key\'s and the model\'s), and Think first is still On', sorted(withoutLoaded(nativeAfter.lm)) === sorted(withoutLoaded(live?.status)) && nativeAfter.lm?.local?.lastLoadMs > 0 && nativeAfter.lm?.online?.keySet === false && nativeAfter.settings?.botThink === true, JSON.stringify({ document: nativeAfter.lm, live: live?.status }));
+
+        // (last: a memory warning also starts the model's 10-minute rest, BotChatModel.MEMORY_REST_MS, in which every
+        // request is refused at once; before the dropped answer above, it left nothing to drop)
+        await page.eval("window.LostCityNativeBridge.native.postMessage({ type: 'lm-warm' })");
+        await waitFor(async () => (await debug('lm-status'))?.status?.local?.loaded === true, 20000, 500);
+        d.clearLog();
+        d.adb('shell', 'am', 'send-trim-memory', PKG, 'RUNNING_CRITICAL');
+        const warned = await waitLog(/\[lm\] local model unloaded \(memory warning\)/, 10000);
+        check('model: a memory warning frees the model', warned.ok, strip(warned.value));
 
         const leaked = d.adbQuiet('logcat', '-d').split('\n').filter(l => /sk-ant-test/.test(l));
         check('model: no key in any log line (all of logcat)', leaked.length === 0, leaked.slice(0, 3).join(' | '));

@@ -761,13 +761,14 @@ function writesCarried(from = 0) {
 // sessionStorage as native keeps it across launches); the startup status in window.LostCityNative.lm (a model in the app
 // trained both ways, think 'option': Settings › Bot chat › Think first shows; no key; no load on record). What the page
 // sends the worker and hears from it about the model is recorded (a wrapper around the page's Worker).
-const LM_PAGE = bots => `(() => {
+// opts.lowRam: the status says local.lowRam (an Android phone with 4 GB or less); opts.fresh: no Bot chat choice stored.
+const LM_PAGE = (bots, opts = {}) => `(() => {
     const stub = (window.__lmStub = { sent: [], toWorker: [], fromWorker: [], answer: 'line',
-        status: { local: { available: true, loaded: false, name: 'Stub model', bytes: 532517120, think: 'option' }, online: { keySet: false, model: 'claude-haiku-5-5' } } });
+        status: { local: { available: true, loaded: false, name: 'Stub model', bytes: 532517120, think: 'option'${opts.lowRam ? ', lowRam: true' : ''} }, online: { keySet: false, model: 'claude-haiku-5-5' } } });
     try { const ms = Number(sessionStorage.getItem('lmStub.lastLoadMs')); if (ms > 0) stub.status.local.lastLoadMs = ms; } catch {}
     let settings = {};
     try { settings = JSON.parse(localStorage.getItem('lostcity.settings') ?? '{}') ?? {}; } catch {}
-    settings = { ...settings, bots: ${bots}, seenHowToPlay: true };
+    settings = { ...settings, bots: ${bots}, seenHowToPlay: true };${opts.fresh ? '\n    delete settings.botChat;' : ''}
     try { localStorage.setItem('lostcity.settings', JSON.stringify(settings)); } catch {}
     window.LostCityNative = { platform: 'ios', appVersion: 'stub', build: '0', osVersion: 'stub', deviceModel: 'stub', simulator: true, debug: true, settings, lm: stub.status };
     const call = (fn, value, ms) => setTimeout(() => window.LostCityHost?.bots?.[fn]?.(value), ms);
@@ -1016,6 +1017,20 @@ async function lmStubChecks(stubScriptId, botsScriptId) {
     const booted = stub.fromWorker.find(m => m.type === 'booted');
     check('lm: with the bots off (engine.js) the engine hears nothing of the model (no bots-lm-* message)', booted && (booted.bundle ?? 'engine.js') === 'engine.js' && !stub.toWorker.some(m => m.type.startsWith('bots-lm')) && stub.toWorker.some(m => m.type === 'start'), JSON.stringify({ booted: booted && { bundle: booted.bundle, bots: booted.bots }, toWorker: stub.toWorker.map(m => m.type) }));
     await S('Page.removeScriptToEvaluateOnNewDocument', { identifier: offId });
+
+    // Bot chat's default with no choice stored: On-device with a model in the app, Rules where native says the phone has
+    // little memory (local.lowRam: an Android phone with 4 GB or less, android/llm DeviceStats.lowRamDevice)
+    const choiceBefore = await evaluate("JSON.parse(localStorage.getItem('lostcity.settings') ?? '{}').botChat ?? null");
+    const defaults = {};
+    for (const lowRam of [false, true]) {
+        const id = (await S('Page.addScriptToEvaluateOnNewDocument', { source: LM_PAGE(0, { lowRam, fresh: true }) })).result.identifier;
+        await S('Page.reload', {});
+        await waitFor(`engine (default Bot chat${lowRam ? ', low memory' : ''})`, "window.LostCityHost?.engineState === 'ready'", 60000);
+        defaults[lowRam ? 'lowRam' : 'normal'] = await evaluate('window.LostCityHost.settings.botChat');
+        await S('Page.removeScriptToEvaluateOnNewDocument', { identifier: id });
+    }
+    check('lm: with no choice stored Bot chat starts on On-device, and on Rules where the status says lowRam (a low-memory Android phone)', defaults.normal === 'local' && defaults.lowRam === 'rules', JSON.stringify(defaults));
+    await evaluate(`(() => { const s = JSON.parse(localStorage.getItem('lostcity.settings') ?? '{}'); if (${JSON.stringify(choiceBefore)} === null) delete s.botChat; else s.botChat = ${JSON.stringify(choiceBefore)}; localStorage.setItem('lostcity.settings', JSON.stringify(s)); })()`);
 
     const errors = consoleLines.filter(line => /\[(error|exception)\]/.test(line));
     check('lm: no console errors or exceptions', errors.length === 0, errors.slice(0, 5).join(' | '));

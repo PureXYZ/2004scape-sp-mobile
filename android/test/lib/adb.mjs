@@ -161,6 +161,33 @@ export function device(serial, { port } = {}) {
             adbQuiet('logcat', '-c');
         },
         /** Taps the first native view whose text or content-desc matches `pattern` (uiautomator); false if none. */
+        /** Whether this is an emulator (its serial), not a phone. */
+        emulator: serial.startsWith('emulator-'),
+        /**
+         * Turns the device to landscape or reverse landscape. The activity is sensorLandscape, which follows the
+         * accelerometer even with auto-rotate off: the emulator's sensor is moved; a phone's real one cannot be, so it gets
+         * user_rotation with `wm fixed-to-user-rotation enabled` (apps then follow the user rotation whatever they ask for;
+         * restoreRotation puts the phone's own setting back).
+         */
+        rotate(to) {
+            if (serial.startsWith('emulator-')) {
+                adbQuiet('emu', 'sensor', 'set', 'acceleration', to === 'reverse' ? '-9.81:0:0' : '9.81:0:0');
+            } else {
+                adbQuiet('shell', 'wm', 'fixed-to-user-rotation', 'enabled');
+                adbQuiet('shell', 'settings', 'put', 'system', 'user_rotation', to === 'reverse' ? '3' : '1');
+            }
+        },
+        /** The rotation settings a test changes (auto-rotate, the user rotation, wm fixed-to-user-rotation), to put back. */
+        rotationSettings() {
+            const get = key => adbQuiet('shell', 'settings', 'get', 'system', key).trim();
+            return { accelerometer_rotation: get('accelerometer_rotation'), user_rotation: get('user_rotation'), fixed: adbQuiet('shell', 'wm', 'fixed-to-user-rotation').trim().toLowerCase() };
+        },
+        restoreRotation(saved) {
+            for (const key of ['accelerometer_rotation', 'user_rotation']) {
+                if (/^\d+$/.test(saved?.[key] ?? '')) adbQuiet('shell', 'settings', 'put', 'system', key, saved[key]);
+            }
+            if (['default', 'enabled', 'disabled'].includes(saved?.fixed)) adbQuiet('shell', 'wm', 'fixed-to-user-rotation', saved.fixed);
+        },
         tapNative(pattern) {
             adbQuiet('shell', 'uiautomator', 'dump', '/sdcard/lc-ui.xml');
             const xml = adbQuiet('shell', 'cat', '/sdcard/lc-ui.xml');
