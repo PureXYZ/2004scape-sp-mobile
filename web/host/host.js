@@ -82,6 +82,7 @@
     const DEFAULT_SETTINGS = Object.freeze({
         layout: 'mobile', // 'mobile': the full-screen HUD in game (hud.js); 'classic': the 2004 screen with side rails
         fps: 50,
+        fpsCounter: true, // mobile layout: the game's frames a second beside the battery, top left (hud.js countFrame)
         smoothScaling: false, // Pixel: the world drawn with crisp 2004 pixels
         cameraButtons: false, // mobile layout: rotate / tilt buttons (dragging the world turns the camera too)
         xpDrops: true, // mobile layout: the total XP under the orbs and each gain rising into it (hud.js updateXp)
@@ -1639,6 +1640,7 @@
                 if (!ONLINE) {
                     thawClientTimers();
                 }
+                hud?.resumed?.(); // (the FPS counter: the time away is not a slow second)
                 resumeAudio();
                 audioIdle.rearm();
                 const reply = await engineRequest('resume', 4000);

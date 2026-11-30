@@ -112,7 +112,7 @@ Settings opens from the ⚙ button. The defaults:
 | Category | Setting | Default |
 |---|---|---|
 | Display | Layout: Mobile (full-screen world) or Classic (the original 765×503 screen) | Mobile |
-| | Frame rate 30 / 50, World scaling Smooth / Pixel, Camera buttons | 50, Pixel, Hide |
+| | Frame rate 30 / 50, FPS counter (the frames a second the game draws, top left beside the battery), World scaling Smooth / Pixel, Camera buttons | 50, Show, Pixel, Hide |
 | | Screen margins (**Adjust**): Side, Top and Bottom, each None / Auto / +16 / +32 (space kept clear of the screen's edges, notch or camera hole) | Auto |
 | XP drops | XP drops On / Off (the total XP under the orbs, each gain rising into it), Speed Slow / Normal / Fast, Style Separate / Combined | On, Normal, Separate |
 | Sound | Silent switch: Mute / Play (iPhone; Android always plays), Vibration | Play, On |

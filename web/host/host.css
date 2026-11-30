@@ -618,22 +618,42 @@ body.pixelated .surface {
     filter: drop-shadow(1px 1px 0 #000);
 }
 
-/* the phone's battery in the top left corner (hud.js updateBattery): a pixel glyph filled to the charge and the
-   percentage in the small 2004 font, faint white so it stays out of the way; red when low and unplugged, green while
-   charging. Taps go through to the world. */
-#hud-ui > #hud-battery {
+/* the top left corner's row (hud.js place): the phone's battery (updateBattery), a pixel glyph filled to the charge and
+   the percentage, and beside it the game's frames a second (updateFps), in the small 2004 font, faint white so they
+   stay out of the way; the battery red when low and unplugged, green while charging. Taps go through to the world. */
+#hud-ui > #hud-corner {
     pointer-events: none;
+}
+
+#hud-corner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 16px/12px var(--font-small);
+    color: var(--white);
+    text-shadow: var(--shadow);
+    white-space: nowrap;
+    opacity: 0.7;
 }
 
 #hud-battery {
     display: flex;
     align-items: center;
     gap: 5px;
-    font: 16px/12px var(--font-small);
-    color: var(--white);
-    text-shadow: var(--shadow);
-    white-space: nowrap;
-    opacity: 0.7;
+}
+
+/* (its digits level with the battery's) */
+#hud-fps {
+    position: relative;
+    top: 1px;
+}
+
+/* The number in a box two of the font's widest digits wide (1ch: its "0", 7 px; a "1" is 4), right-aligned, so "fps"
+   stays put as the number changes (a third digit widens it). */
+#fps-value {
+    display: inline-block;
+    min-width: 2ch;
+    text-align: right;
 }
 
 #hud-battery.low {

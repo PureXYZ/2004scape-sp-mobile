@@ -349,10 +349,15 @@ at 60 Hz the page's main frames went from 60 to 48 a second, their cost from 8.9
   patch 0035's `'stat'` events: the first of each stat after `'ingame'` is where the character stands (the login set,
   no drops), a higher XP later a gain. Hidden with the orbs; gains made while hidden count in the total but get no drop.
   Both right edges stay clear of the ring, the compass and the zoom slider along its whole groove.
-- **Battery** (top left corner; the status bar is hidden): a 14×8 pixel glyph filled to the charge and the percentage
-  in the small font, faint white (70 % opacity), red at 20 % and below unplugged, green on the charger; taps go
-  through. From native's `LostCityHost.battery(level, charging)` (§7); none until native reports a level (the
-  simulator, desktop Chrome). Hidden with the orbs, and where a long list of dialogue answers reaches the corner. While
+- **Battery and FPS counter** (a row in the top left corner, `#hud-corner`; the status bar is hidden), in the small
+  font, faint white (70 % opacity); taps go through. The battery: a 14×8 pixel glyph filled to the charge and the
+  percentage, red at 20 % and below unplugged, green on the charger. From native's `LostCityHost.battery(level,
+  charging)` (§7); none until native reports a level (the simulator, desktop Chrome). Beside it (or alone in the
+  corner) the FPS counter, "50 fps" (Settings › Display › FPS counter, Show by default): the client's frames (each
+  `mainredraw`) over the last window of about a second, written once a second; a stall shows as the low second it
+  was, the time in the background does not (host.js lifecycle resume restarts the count). Frames drawn, not frames
+  the display showed; about 50, at times a little over (a loop that is behind paces by the display's frames for a
+  while, patch 0037; the client's own `fps` is its logic rate, clamped to 50). The row hides with the orbs, and where a long list of dialogue answers reaches the corner. While
   it shows, the client's top inset is its bottom (16 HUD px), so the tooltip and a use prompt go under it.
 - **Tab column**: the 13 classic tabs (sideicons) and Settings on slabs (the red stone `redstone2` for the open tab,
   the same shape in grey for the others) in a framed column of rough stone (34 px per tab, 76 px in all) under the

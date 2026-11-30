@@ -85,8 +85,12 @@
             <button class="orb" id="hud-xp" aria-label="Total XP" hidden><span class="icon icon-xp"></span><span id="xp-total"></span></button>
             <div id="hud-xp-drops" aria-hidden="true" hidden></div>
 
-            <!-- top left: the phone's battery, quietly (native's LostCityHost.battery; the status bar is hidden) -->
-            <div id="hud-battery" role="img" hidden><span class="battery-icon"><span id="battery-fill"></span></span><span id="battery-value"></span></div>
+            <!-- top left, quietly: the phone's battery (native's LostCityHost.battery; the status bar is hidden) and the
+                 game's frames a second (Settings › Display › FPS counter) -->
+            <div id="hud-corner" hidden>
+                <div id="hud-battery" role="img" hidden><span class="battery-icon"><span id="battery-fill"></span></span><span id="battery-value"></span></div>
+                <div id="hud-fps" role="img" hidden><span id="fps-value"></span> fps</div>
+            </div>
 
             <div id="hud-camera" hidden>
                 <button class="stone-btn cam-btn" data-hold="1" aria-label="Rotate camera left"><span class="icon icon-rotate-left"></span></button>
@@ -243,6 +247,7 @@
                     <div class="settings-section" role="tabpanel" id="section-display" hidden>
                         <div class="row"><span>Layout</span><div class="seg" data-setting="layout"><button data-value="mobile">Mobile</button><button data-value="classic">Classic</button></div></div>
                         <div class="row"><span>Frame rate</span><div class="seg" data-setting="fps"><button data-value="30">30</button><button data-value="50">50</button></div></div>
+                        <div class="row" data-layout="mobile"><span>FPS counter</span><div class="seg" data-setting="fpsCounter"><button data-value="true">Show</button><button data-value="false">Hide</button></div></div>
                         <div class="row"><span>World scaling</span><div class="seg" data-setting="smoothScaling"><button data-value="true">Smooth</button><button data-value="false">Pixel</button></div></div>
                         <div class="row" data-layout="mobile"><span>Camera buttons</span><div class="seg" data-setting="cameraButtons"><button data-value="true">Show</button><button data-value="false">Hide</button></div></div>
                         <div class="row" data-layout="classic"><span>Side buttons</span><div class="seg" data-setting="showControls"><button data-value="true">Show</button><button data-value="false">Hide</button></div></div>

@@ -10,7 +10,8 @@
 //   - right: the 13 classic tabs and Settings as stone slabs in a framed stone column under the minimap; a tap slides
 //     that tab's panel out beside the column, a tap on the open tab closes it. A side modal (bank, shop, trade...) opens the panel
 //     by itself at the right edge, and the minimap, orbs and column give way to it;
-//   - top left: the phone's battery (the status bar is hidden), small and faint, while nothing else needs the corner;
+//   - top left: the phone's battery (the status bar is hidden) and beside it the game's frames a second (Settings ›
+//     Display › FPS counter, on by default), small and faint, while nothing else needs the corner;
 //   - under the orbs, left of the minimap (Settings › Display › XP drops, on by default): the total XP of all skills
 //     on a stone plate like the orbs' (a tap opens the Stats tab), and each gain rising up into it as a row of the
 //     skill's 2004 icon and "+amount", one row per skill when several gain at once (or, XP drop style Combined, their
@@ -103,9 +104,10 @@
     const CAMERA_PAD = { w: 44 * 3 + 4, h: 40 * 3 + 4 };
     const DIALOG_ROW = 40; // a dialogue answer, for a finger (the 2004 lines are 16 px)
     const DIALOG_TITLE = 24;
-    const BATTERY_H = 12; // the battery's row: its glyph and percentage (host.css #hud-battery)
+    const CORNER_H = 12; // the top left corner's row: the battery's glyph and percentage, the frames a second (host.css #hud-corner)
     const BATTERY_CELL = 10; // the glyph's charge at 100 %, in whole HUD px
     const BATTERY_LOW = 20; // % and below, unplugged: red (the percentage shown: iOS's level is a Float, 0.2000000030)
+    const FPS_WINDOW_MS = 1000; // the FPS counter shows the client's frames over about this long, written once each time
     // The XP counter and its drops (updateXp, xpDrop): the counter's plate under the orbs, and below it the lane the
     // drops rise through into it, at a steady speed (so a row a tick at 50x XP still never overlaps the one before:
     // one waits below the lane, unseen, until there is room), fading in at the lane's bottom and out under the plate
@@ -154,6 +156,10 @@
         linesTimer: 0,
         orbsKey: '',
         batteryKey: '',
+        // the FPS counter (countFrame): the client's frames since the window began at `since` (0: it begins with the next
+        // frame), and the last window's frames a second (null: none measured yet)
+        fps: { frames: 0, since: 0, value: null },
+        fpsKey: '',
         // the XP counter: each stat's XP since the character logged in (the first report of a stat is where it stands, a
         // later higher one a gain), the gains of this tick waiting to be one drop, and the drops rising
         xp: new Map(),
@@ -174,7 +180,7 @@
 
     function init(hostApi) {
         api = hostApi;
-        for (const id of ['hud-dialog', 'hud-dialog-options', 'hud', 'hud-ui', 'surface-game', 'surface-map', 'surface-side', 'surface-chat', 'hud-map', 'hud-map-clip', 'btn-compass', 'btn-worldmap', 'hud-orbs', 'map-zoom', 'map-zoom-track', 'zoom-mark-in', 'zoom-mark-out', 'hud-tabs', 'hud-panel', 'btn-drop', 'hud-chat-box', 'hud-chat-bar', 'hud-chat-modes', 'hud-chat-lines', 'hud-camera', 'btn-chat-toggle', 'orb-hp', 'orb-prayer', 'hp-value', 'prayer-value', 'run-energy', 'hud-battery', 'battery-fill', 'battery-value', 'hud-xp', 'xp-total', 'hud-xp-drops']) {
+        for (const id of ['hud-dialog', 'hud-dialog-options', 'hud', 'hud-ui', 'surface-game', 'surface-map', 'surface-side', 'surface-chat', 'hud-map', 'hud-map-clip', 'btn-compass', 'btn-worldmap', 'hud-orbs', 'map-zoom', 'map-zoom-track', 'zoom-mark-in', 'zoom-mark-out', 'hud-tabs', 'hud-panel', 'btn-drop', 'hud-chat-box', 'hud-chat-bar', 'hud-chat-modes', 'hud-chat-lines', 'hud-camera', 'btn-chat-toggle', 'orb-hp', 'orb-prayer', 'hp-value', 'prayer-value', 'run-energy', 'hud-corner', 'hud-battery', 'battery-fill', 'battery-value', 'hud-fps', 'fps-value', 'hud-xp', 'xp-total', 'hud-xp-drops']) {
             el[id] = document.getElementById(id);
         }
         el.rose = el['btn-compass'].querySelector('.compass-rose');
@@ -451,6 +457,7 @@
             state.active = show;
             el.hud.hidden = !show;
             if (show) {
+                state.fps.since = 0; // (the count starts again; the last number stays until the first second is in)
                 startLoop();
             } else {
                 endSession();
@@ -735,8 +742,8 @@
         xpRight = xpClear(xpTop, laneTop + rise);
         g.xp = { right: xpRight, y: xpTop, laneTop, rise };
 
-        // the battery in the top left corner
-        g.battery = { x: left, y: top, bottom: top + BATTERY_H };
+        // the battery and the FPS counter in a row in the top left corner
+        g.corner = { x: left, y: top, bottom: top + CORNER_H };
 
         // the chat: its buttons in the bottom left corner, the chatbox above them
         g.bar = { x: left, y: bottom - BAR_H };
@@ -782,6 +789,8 @@
             orbs: !s.mainModal && !s.sideModal && !typing,
             // (with the orbs: out of the way of a window, and of the chatbox lifted above the keyboard)
             battery: api.battery?.() != null && !s.mainModal && !s.sideModal && !typing,
+            // (as the battery, once a second of frames has been counted)
+            fps: api.settings.fpsCounter !== false && state.fps.value !== null && !s.mainModal && !s.sideModal && !typing,
             // (with the orbs too, once the server has sent the stats)
             xp: api.settings.xpDrops !== false && state.xp.size > 0 && !s.mainModal && !s.sideModal && !typing,
             chat: chatShown && !(state.dialog && !typing),
@@ -925,11 +934,13 @@
         }
         state.xpLane = laneShown ? { rise: xpRise } : null;
 
-        // the battery, unless a long list of answers reaches up into the corner
-        const battery = el['hud-battery'];
-        const batteryShown = show.battery && !(show.dialog && dialogTop < g.battery.bottom + GAP);
-        battery.hidden = !batteryShown;
-        Object.assign(battery.style, { left: `${g.battery.x}px`, top: `${g.battery.y}px`, height: `${BATTERY_H}px` });
+        // the battery and the FPS counter, unless a long list of answers reaches up into the corner
+        const corner = el['hud-corner'];
+        const cornerShown = (show.battery || show.fps) && !(show.dialog && dialogTop < g.corner.bottom + GAP);
+        corner.hidden = !cornerShown;
+        el['hud-battery'].hidden = !show.battery;
+        el['hud-fps'].hidden = !show.fps;
+        Object.assign(corner.style, { left: `${g.corner.x}px`, top: `${g.corner.y}px`, height: `${CORNER_H}px` });
 
         // typing: the chatbox above the keyboard, sliding up and back down with it. It scales down to fit beside what
         // shows at its height there: the tops of the panel and the tab column (the rest is under the keyboard), the
@@ -977,7 +988,7 @@
         // room above (a long list of answers)
         const camera = el['hud-camera'];
         const above = show.dialog ? dialogTop : show.chat ? g.chat.y : g.bar.y - (show.lines ? CHAT_LINES * LINE_H : 0);
-        const padTop = Math.max(batteryShown ? g.battery.bottom + GAP : v.safe.top + EDGE, Math.round((above - CAMERA_PAD.h) / 2));
+        const padTop = Math.max(cornerShown ? g.corner.bottom + GAP : v.safe.top + EDGE, Math.round((above - CAMERA_PAD.h) / 2));
         camera.hidden = !show.camera || padTop + CAMERA_PAD.h + GAP > above;
         if (!camera.hidden) {
             setBox(camera, g.left, padTop, CAMERA_PAD.w, CAMERA_PAD.h);
@@ -985,7 +996,7 @@
 
         // what the client may use for windows and its own texts (viewport px): the leftmost HUD edge on the right at the
         // height of the world (the orbs only cover the top while no window is open; a panel opened over a window is
-        // left out, so the window stays where it is), the chat at the bottom, and the battery's row at the top (the
+        // left out, so the window stays where it is), the chat at the bottom, and the corner's row at the top (the
         // tooltip and a use prompt go under it, at its left edge; it is never there with a window)
         const size = renderSize(view);
         const coverRight = Math.min(panelOver ? g.column.x : g.coveredRight, show.map ? g.map.cx - g.map.r : g.right) - GAP;
@@ -1000,7 +1011,7 @@
                   : v.vh - v.safe.bottom;
         const insets = {
             left: Math.round(view.safe.left * size.scale),
-            top: batteryShown ? Math.round(g.battery.bottom * k * size.scale) : 0,
+            top: cornerShown ? Math.round(g.corner.bottom * k * size.scale) : 0,
             right: Math.round((view.vw - coverRight * k) * size.scale),
             bottom: Math.round((view.vh - coverBottom * k) * size.scale)
         };
@@ -1120,6 +1131,9 @@
             const draw = c.mainredraw;
             c.mainredraw = async function (...args) {
                 const result = await draw.apply(this, args);
+                if (state.active) {
+                    countFrame();
+                }
                 if (state.followFrames && state.active) {
                     try {
                         update();
@@ -1149,8 +1163,37 @@
         if (!state.active) {
             return;
         }
+        countFrame(); // (the gallery's stub: the display's frames stand in for the client's)
         update();
         state.rafId = requestAnimationFrame(loop);
+    }
+
+    // The FPS counter: the client's frames (each mainredraw: a frame drawn) over the last window of about a second, so a
+    // stall shows as the low number it was. About 50 at Frame rate 50, and at times a little over: a loop that is behind
+    // paces by the display's frames for a while (patch 0037's frameSleep), and its logic catches up meanwhile (the
+    // client's own `fps` is the logic's rate, which its formula keeps at 50 or under). Whether the display then showed
+    // each frame is not seen here.
+    function countFrame() {
+        const f = state.fps;
+        const now = performance.now();
+        if (f.since === 0) {
+            f.since = now;
+            f.frames = 0;
+            return;
+        }
+        f.frames++;
+        const elapsed = now - f.since;
+        if (elapsed >= FPS_WINDOW_MS) {
+            f.value = Math.round((f.frames * 1000) / elapsed);
+            f.since = now;
+            f.frames = 0;
+        }
+    }
+
+    // Back from the background (host.js lifecycle resume): the time the frame loop was frozen is not a slow second; the
+    // count starts again with the next frame (the number shown stays until then).
+    function resumed() {
+        state.fps.since = 0;
     }
 
     function update() {
@@ -1219,6 +1262,7 @@
 
         updateOrbs(s);
         updateBattery();
+        updateFps();
         updateXp();
         setClass(el['hud-xp'], 'unavailable', !s.tabs[STATS_TAB]);
         if (s.cameraYaw !== state.yaw && typeof s.cameraYaw === 'number') {
@@ -1267,6 +1311,18 @@
         setClass(el['hud-battery'], 'charging', b.charging);
         setClass(el['hud-battery'], 'low', !b.charging && percent <= BATTERY_LOW);
         el['hud-battery'].setAttribute('aria-label', `Battery ${percent}%${b.charging ? ', charging' : ''}`);
+    }
+
+    // The FPS counter's number, "50 fps" (its box keeps "fps" still: host.css #fps-value; whether it shows is place()'s).
+    function updateFps() {
+        const value = state.fps.value;
+        const key = value === null ? '' : String(value);
+        if (key === state.fpsKey) {
+            return;
+        }
+        state.fpsKey = key;
+        el['fps-value'].textContent = key;
+        el['hud-fps'].setAttribute('aria-label', value === null ? '' : `${value} frames a second`);
     }
 
     function setOrb(node, value, max) {
@@ -1526,6 +1582,7 @@
         setEnabled,
         toggleRun,
         escape,
+        resumed,
         get active() {
             return state.active;
         }

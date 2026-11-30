@@ -9,7 +9,7 @@
 //   an open panel, a tutorial game message beside it;
 //   after skipping the tutorial (::setvar, logout through the side panel, the characters list, log in again): the 13
 //   tabs and their panel, tap-to-drop (the chat bar's button: an item dropped by a tap, its menu by a long-press, the
-//   bank's inventory left alone), the action label (beside an item's slot and a red cross, fading out; a walk leaves it), the battery in the top left corner, the XP counter and its drops (::~addxp; a row per skill, Off/On), the real Run, the compact chat lines, the chatbox toggle and history drag, the chat filters,
+//   bank's inventory left alone), the action label (beside an item's slot and a red cross, fading out; a walk leaves it), the battery and the FPS counter in the top left corner (Show/Hide, Frame rate 30/50), the XP counter and its drops (::~addxp; a row per skill, Off/On), the real Run, the compact chat lines, the chatbox toggle and history drag, the chat filters,
 //   the keyboard bar's charsets, the quest list drag and glide, the bank (window and side panel), the panel stepping
 //   aside for a dialogue or window, the World map (open, its data unpacked with libbzip2, drag, pinch, double-tap, Key,
 //   overview, underground, centre, close, Escape), the camera pad, hardware Space and Escape, a safe-area change, Settings
@@ -258,7 +258,7 @@ async function hudOverlaps() {
     return evaluate(`(() => {
         const box = sel => { const n = document.querySelector(sel); if (!n || n.closest('[hidden]') || !n.getClientRects().length) return null; const r = n.getBoundingClientRect(); return { sel, l: r.left, t: r.top, r: r.right, b: r.bottom }; };
         const map = box('#hud-map');
-        const rects = ['#btn-compass', '#map-zoom', '#zoom-mark-in', '#zoom-mark-out', '#btn-worldmap', '#hud-tabs', '#hud-panel', '#hud-chat-bar', '#hud-chat-lines', '#hud-chat-box', '#hud-dialog', '#hud-camera', '#hud-battery', '#hud-xp', '#hud-xp-drops', ...[...document.querySelectorAll('#hud-orbs > button')].map(b => '#' + b.id)].map(box).filter(Boolean);
+        const rects = ['#btn-compass', '#map-zoom', '#zoom-mark-in', '#zoom-mark-out', '#btn-worldmap', '#hud-tabs', '#hud-panel', '#hud-chat-bar', '#hud-chat-lines', '#hud-chat-box', '#hud-dialog', '#hud-camera', '#hud-corner', '#hud-xp', '#hud-xp-drops', ...[...document.querySelectorAll('#hud-orbs > button')].map(b => '#' + b.id)].map(box).filter(Boolean);
         const groove = document.querySelector('#map-zoom-track .groove'), knob = box('#map-zoom');
         if (knob) {
             const svg = groove.ownerSVGElement, frame = svg.getBoundingClientRect(), k = frame.width / svg.width.baseVal.value, half = (knob.r - knob.l) / 2, length = groove.getTotalLength();
@@ -1127,29 +1127,62 @@ try {
     await sleep(300);
     check('...and again closes it', !(await visible('#hud-panel')));
 
-    // ---- the battery in the top left corner: none until native reports one (as here), then the glyph and percentage,
-    // which taps go through; the client's tooltip and prompts go under it (its top inset). Left on for the rest of the run.
-    const batteryOf = `(() => { const n = document.getElementById('hud-battery'), r = n.getBoundingClientRect(), cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-        return { shown: !n.hidden, text: n.textContent, cls: n.className, rect: [r.left, r.top, r.right, r.bottom], touchable: !!document.elementFromPoint(cx, cy)?.closest('#hud-battery'), freeTop: ${C}.freeTop }; })()`;
+    // ---- the top left corner's row: the FPS counter (Settings › Display › FPS counter, on by default), the client's
+    // frames over the last second (about 50; a loop that is behind paces by the display's frames for a while, so up to
+    // the 60 Hz of headless Chrome: 51-56 seen), and the battery: none until native reports one (as here), then its glyph and
+    // percentage, the counter beside it. Taps go through; the client's tooltip and prompts go under the row (its top
+    // inset). Both are left on for the rest of the run.
+    const pickSetting = (key, value) => evaluate(`document.querySelector('.seg[data-setting="${key}"] button[data-value="${value}"]').click()`);
+    const cornerOf = `(() => { const row = document.getElementById('hud-corner'), rect = n => { const r = n.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+        const part = id => { const n = document.getElementById(id), r = rect(n); return { shown: !row.hidden && !n.hidden, text: n.textContent, cls: n.className, rect: r, touchable: !!document.elementFromPoint((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)?.closest('#hud-corner') }; };
+        return { row: !row.hidden, rowRect: rect(row), battery: part('hud-battery'), fps: part('hud-fps'), freeTop: ${C}.freeTop }; })()`;
     const setBattery = async (level, charging) => {
         await evaluate(`window.LostCityHost.battery(${level}, ${charging})`);
         await sleep(300);
-        return evaluate(batteryOf);
+        return evaluate(cornerOf);
     };
-    let battery = await evaluate(batteryOf);
-    check('no battery until native reports one, and the client\'s free area starts at the top', !battery.shown && battery.freeTop === 0, JSON.stringify(battery));
-    battery = await setBattery(0.87, false);
-    check('the battery (87 %) in the top left corner of the safe area, faint, not touchable; the client\'s top inset its bottom',
-        battery.shown && battery.text === '87%' && battery.cls === '' && Math.abs(battery.rect[0] - (SAFE.left + 4 * ZOOM)) <= ZOOM && Math.abs(battery.rect[1] - (SAFE.top + 4 * ZOOM)) <= ZOOM && !battery.touchable && battery.freeTop === toRender(battery.rect[3]),
-        JSON.stringify(battery));
-    const batteryLow = await setBattery(0.2000000029802322, false); // (iOS's Float 0.2 as a Double)
-    const batteryCharging = await setBattery(0.15, true);
-    check('...red when low (20 % and below) and unplugged, green on the charger', batteryLow.text === '20%' && batteryLow.cls === 'low' && batteryCharging.text === '15%' && batteryCharging.cls === 'charging', JSON.stringify({ batteryLow, batteryCharging }));
-    battery = await setBattery(-1, false);
-    check('...an unknown level (iOS\'s -1) takes it away again, and the top inset with it', !battery.shown && battery.freeTop === 0, JSON.stringify(battery));
-    await setBattery(0.87, false);
+    const fpsValue = corner => (/^(\d+) fps$/.exec(corner.fps.text) ? Number(corner.fps.text.split(' ')[0]) : NaN);
+    const atCorner = rect => Math.abs(rect[0] - (SAFE.left + 4 * ZOOM)) <= ZOOM && Math.abs(rect[1] - (SAFE.top + 4 * ZOOM)) <= ZOOM + 1;
+    await waitFor(`!document.getElementById('hud-fps').hidden`, 3000);
+    let corner = await evaluate(cornerOf);
+    check('the FPS counter (on by default): "<n> fps" in the top left corner of the safe area, faint, not touchable; the client\'s top inset its bottom',
+        corner.row && !corner.battery.shown && corner.fps.shown && fpsValue(corner) >= 10 && fpsValue(corner) <= 65 && atCorner(corner.fps.rect) && !corner.fps.touchable && corner.freeTop === toRender(corner.rowRect[3]),
+        JSON.stringify(corner));
+    corner = await setBattery(0.87, false);
+    check('the battery (87 %) in the corner, the FPS counter beside it on the same row; neither touchable, the top inset the row\'s bottom',
+        corner.battery.shown && corner.battery.text === '87%' && corner.battery.cls === '' && atCorner(corner.battery.rect) && !corner.battery.touchable &&
+            corner.fps.shown && corner.fps.rect[0] >= corner.battery.rect[2] + 4 * ZOOM && Math.abs(corner.fps.rect[1] - corner.battery.rect[1]) <= ZOOM + 1 && corner.freeTop === toRender(corner.rowRect[3]),
+        JSON.stringify(corner));
+    const batteryLow = (await setBattery(0.2000000029802322, false)).battery; // (iOS's Float 0.2 as a Double)
+    const charging = await setBattery(0.15, true);
+    check('...red when low (20 % and below) and unplugged, green on the charger (the counter stays white)',
+        batteryLow.text === '20%' && batteryLow.cls === 'low' && charging.battery.text === '15%' && charging.battery.cls === 'charging' && (await evaluate(`getComputedStyle(document.getElementById('hud-fps')).color === getComputedStyle(document.getElementById('hud-corner')).color`)),
+        JSON.stringify({ batteryLow, charging: charging.battery }));
+    corner = await setBattery(-1, false);
+    check('...an unknown level (iOS\'s -1) takes the battery away; the counter moves back into the corner', !corner.battery.shown && corner.fps.shown && atCorner(corner.fps.rect) && corner.freeTop === toRender(corner.rowRect[3]), JSON.stringify(corner));
+    // the number is the client's frames: Settings › Display › Frame rate 30 brings it down to 30, 50 back up
+    await pickSetting('fps', 30);
+    const at30 = await waitFor(`(() => { const m = /^(\\d+) fps$/.exec(document.getElementById('hud-fps').textContent); return m && Number(m[1]) <= 31 && Number(m[1]) >= 10 ? Number(m[1]) : 0; })()`, 4000);
+    await pickSetting('fps', 50);
+    const at50 = await waitFor(`(() => { const m = /^(\\d+) fps$/.exec(document.getElementById('hud-fps').textContent); return m && Number(m[1]) >= 34 ? Number(m[1]) : 0; })()`, 5000);
+    check('...it counts the frames the client draws: Frame rate 30 shows 30 at most, 50 more again', at30.ok && at50.ok, JSON.stringify({ at30, at50 }));
+    await pickSetting('fpsCounter', false);
+    await sleep(300);
+    corner = await evaluate(cornerOf);
+    check('FPS counter Hide: no counter, and with no battery no row, the client\'s free area starting at the top', !corner.row && !corner.fps.shown && corner.freeTop === 0, JSON.stringify(corner));
+    corner = await setBattery(0.87, false);
+    check('...the battery alone in the corner then', corner.battery.shown && !corner.fps.shown && atCorner(corner.battery.rect) && corner.freeTop === toRender(corner.rowRect[3]), JSON.stringify(corner));
+    await pickSetting('fpsCounter', true);
+    await sleep(300);
+    corner = await evaluate(cornerOf);
+    check('FPS counter Show: back beside the battery at once, still counting', corner.battery.shown && corner.fps.shown && fpsValue(corner) >= 10 && (await evaluate('window.lcHost.settings.fpsCounter')) === true, JSON.stringify(corner));
+    // the number's box keeps "fps" where it is whatever the digits (the 2004 font's "1" is 4 px wide, "0" and "8" 7)
+    const fpsEdges = await evaluate(`(() => { const v = document.getElementById('fps-value'), f = document.getElementById('hud-fps'), was = v.textContent, at = text => { v.textContent = text; return f.getBoundingClientRect().right; };
+        const edges = ['11', '48', '80', '7'].map(at); v.textContent = was; return edges; })()`);
+    check('...and "fps" stays still as the number changes (11, 48, 80, 7: the same right edge, within a 64th of a px at the Android zoom)', fpsEdges.every(x => Math.abs(x - fpsEdges[0]) < 0.1), JSON.stringify(fpsEdges));
+    await screenshot('corner-fps');
     overlap = await hudOverlaps();
-    check('with the battery: no HUD control overlaps another or runs off the screen', clean(overlap), JSON.stringify(overlap));
+    check('with the battery and the FPS counter: no HUD control overlaps another or runs off the screen', clean(overlap), JSON.stringify(overlap));
 
     // ---- the XP counter under the orbs and its drops (Settings › Display › XP drops, on by default); the gains stay
     // under a level (Attack to 70 XP, Strength 40, Hitpoints 1154 to 1184), so no level-up dialogue follows
@@ -1182,7 +1215,6 @@ try {
     check('two skills gaining together: a row each, Strength and Hitpoints', together.join(', ').includes('Strength +') && together.join(', ').includes('Hitpoints +'), JSON.stringify(together));
     await screenshot('xp-drops-two');
     // XP drop style Combined: one row, both skills' icons and the sum
-    const pickSetting = (key, value) => evaluate(`document.querySelector('.seg[data-setting="${key}"] button[data-value="${value}"]').click()`);
     await waitFor(`document.querySelector('#hud-xp-drops .xp-drop') === null`, 6000);
     await pickSetting('xpDropStyle', 'combined');
     await evaluate('window.__xpDrops = []');
@@ -1561,7 +1593,7 @@ try {
     const bankDrop = await evaluate(`({ client: ${C}.hudState().tapToDrop, deposit: ${C}.hudState().tapDeposit, red: document.getElementById('hud-panel').classList.contains('drop-mode'), actions: window.__actions.slice(${bankMark}) })`);
     check('the bank, with tap-to-drop left on: a red frame, and a tap on the logs in its inventory deposits all of them', bankLogs && bankDrop.client === true && bankDrop.deposit === true && bankDrop.red && bankDrop.actions.length === 1 && /^Deposit All @lre@Logs/.test(bankDrop.actions[0]), JSON.stringify({ bankLogs, ...bankDrop }));
     const bankFreeTop = (await free())[1];
-    check('the bank: the minimap, orbs, battery and tab column give way (no top inset); nothing overlaps', !(await visible('#hud-map')) && !(await visible('#hud-orbs')) && !(await visible('#btn-run')) && !(await visible('#hud-battery')) && bankFreeTop === 0 && overlap.found.length === 0, JSON.stringify({ bankFreeTop, ...overlap }));
+    check('the bank: the minimap, orbs, battery, FPS counter and tab column give way (no top inset); nothing overlaps', !(await visible('#hud-map')) && !(await visible('#hud-orbs')) && !(await visible('#btn-run')) && !(await visible('#hud-corner')) && bankFreeTop === 0 && overlap.found.length === 0, JSON.stringify({ bankFreeTop, ...overlap }));
     await evaluate(`${C}.closeModal()`);
     await sleep(800);
     check('after the bank the player\'s panel and the tab column are back', (await visible('#hud-panel')) && (await visible('#hud-tabs')));
