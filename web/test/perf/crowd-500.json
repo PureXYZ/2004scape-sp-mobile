@@ -1,0 +1,11 @@
+{
+    "description": "The frame rate in a crowd (GitHub issue #1): 500 bots, standing and then walking without a pause, so that every frame draws the whole 3D scene, at Lumbridge's courtyard and at Varrock West bank. 70 s each, recorded 60 s. No xctrace on the iPhone (as varrock-500).",
+    "bots": 500,
+    "xctrace": false,
+    "phases": [
+        { "name": "lumbridge-500-idle", "tele": "0,50,50,22,18", "vars": { "option_music": 2, "option_sounds": 2 }, "waitFill": 240, "settleSec": 10, "sec": 70, "traces": [{ "set": "am", "at": 3, "sec": 60 }] },
+        { "name": "lumbridge-500-walk", "walk": true, "walkEveryMs": 2500, "sec": 70, "traces": [{ "set": "am", "at": 3, "sec": 60 }] },
+        { "name": "varrock-500-idle", "tele": "0,49,53,49,44", "settleSec": 10, "sec": 70, "traces": [{ "set": "am", "at": 3, "sec": 60 }] },
+        { "name": "varrock-500-walk", "walk": true, "walkEveryMs": 2500, "sec": 70, "traces": [{ "set": "am", "at": 3, "sec": 60 }] }
+    ]
+}

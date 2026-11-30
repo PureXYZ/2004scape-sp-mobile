@@ -203,6 +203,7 @@ These are used to build the apps or the model. None of their code is in the apps
 | Tool | Licence | Use |
 |---|---|---|
 | [esbuild](https://github.com/evanw/esbuild) 0.28.0 | MIT | bundles the web code |
+| [AssemblyScript](https://github.com/AssemblyScript/assemblyscript) 0.28.20, with [Binaryen](https://github.com/WebAssembly/binaryen) | Apache-2.0 | compiles the rasterizer's WebAssembly module (`web/client/raster`: the project's own code, no runtime or library of theirs in it) |
 | [node-forge](https://github.com/digitalbazaar/forge) 1.4.0 | BSD-3-Clause OR GPL-2.0 | reads the RSA key when the client is built (`web/client/build.mjs`) |
 | Lost City Engine-TS's packer and script compiler | MIT | build the game data from Content |
 | Gradle, the Gradle wrapper, the Android Gradle Plugin, the Kotlin compiler | Apache-2.0 | build the Android app |

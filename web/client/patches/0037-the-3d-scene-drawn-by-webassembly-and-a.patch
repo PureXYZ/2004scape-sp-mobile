@@ -1,0 +1,1061 @@
+ios: the 3D scene drawn by WebAssembly, and a frame loop that waits as long as it asks
+
+On a mid-range Android phone (a moto g (2025): Dimensity 6300, two Cortex-A76 at 2.4 GHz) the game ran at 24 frames a
+second whenever the camera moved, walking or turning the view, and around 46 standing: GitHub issue #1, "unstable
+frame rate". While the camera moves every frame draws the whole 3D scene (patch 0029 only helps a still camera), and
+that took 39 ms of JavaScript on the page's main thread, on a big core at its top frequency, the phone cool: 22 ms in
+Pix3D's triangle functions, 10 ms in Model's vertex transform, face sort and dispatch, the rest in the scene's
+traversal. Chromium's V8 (the Android WebView; desktop Chrome the same) runs these loops of int32 arithmetic over typed
+arrays 2.4-3.5 times slower than the same loops as WebAssembly, measured on the phone with the client's own span loops.
+
+So the client draws the 3D scene with a WebAssembly module where there is one (client/raster.wasm, 28 KB, built by
+web/client/raster from this tree; the host page instantiates it before it imports the client and leaves it in
+globalThis.__LC_RASTER__: graphics/Raster.ts). Every pixel, pick and piece of state as the JavaScript leaves it:
+- Pix3D.gouraudTriangle, flatTriangle and textureTriangle and their span loops are translated to AssemblyScript line
+  for line at build time, from the lines after the `lc-raster: body` marker in each (web/client/raster/gen.mjs: it
+  knows the few statics they read and fails the build on anything else, so they cannot drift from the JavaScript).
+  Each entry point hands its triangle to the module when the frame being drawn is one of the module's and every
+  argument is an int32 (rasterReady, rasterSync); a model drawn into an item's icon or a panel stays JavaScript.
+- Model.worldRender2 from its vertex loop on, render2, render3 and render3ZClip are in the module by hand
+  (web/client/raster/model.ts, drawModel; Model.rasterDraw copies the model's arrays in). It draws a placement whole or
+  not at all: an index out of range, a depth outside the buckets, a full bucket, anything the JavaScript handles by
+  reading `undefined` or in a catch block, is found before the first triangle and left to the JavaScript. The arrays a
+  draw can read from the draw before are shared, the same memory for both: vertexScreenX/Y/Z and vertexViewSpaceX/Y/Z
+  (view-space coordinates are written only once a vertex was behind the near plane), clippedX/Y/Colour (a face with
+  fewer than three vertices in front of it), and faceNearClipped, faceClippedX, tmpPriorityFaces and
+  tmpPriority10/11FaceDepth (a face of priority 10 or 11 that throws leaves render2's loop reading on past its faces).
+- The incremental render's recording (Pix3D.incrTriangle, per triangle of a model) and its replay (incrReplay) are in
+  the module too; the recorded triangles, the region's bits and the rows' limits live in its memory.
+- PixMap.drawChanges' and prepareCanvas' loops (the game's frame against what its canvas shows, and to ImageData).
+The module has one fixed memory, never grown, and no allocator: divTable, divTable2, colourTable, the texel pool, the
+game's frame with what its canvas shows and its ImageData, IncrRender's scratch frame and tables, Model's vertex
+arrays are typed arrays over fixed places in it. Without WebAssembly (Lockdown Mode), or when the module does not
+load, they are plain arrays and everything is drawn by the JavaScript below, unchanged.
+
+The main loop (GameShell.run) sleeps between frames with a timer set from the timer before it, which browsers hold to
+4 ms at least: a frame that left 1-3 ms waited 4 (46 frames a second where the work took 17 ms), and a loop already
+behind lost 4 ms to every frame. frameSleep sets the timer from a message's task, where it is not nested. A loop that
+is behind does not wait for a time at all but for the page's next frame (requestAnimationFrame, then a task): a frame
+drawn reaches the screen only in the browser's own frame after it, and going straight on drew the next one over it
+first. On the phone, walking in a crowd at 44 drawn frames a second, 34-36 were on screen (SurfaceFlinger's count; 27
+of 38 with the old timer); waiting for the page's frame, 97-99 % of what is drawn is shown. A hidden page keeps the
+plain timer.
+
+Measured on the moto g, 500 bots (app-test --soak crowd-500, release bundles, main and this one after the other):
+walking without a pause 28.2 -> 51.4 frames a second at Lumbridge's courtyard and 28.3 -> 50.4 at Varrock West bank
+(frames over 33 ms 1234 -> 3 and 969 -> 10 a minute; the draw 30 -> 15 ms), standing 50.1 -> 51.3 and 50.2 -> 51.2
+(frames over 50 ms at Varrock 71 -> 1 a minute). With 30-40 players in view a full frame is 21-24 ms where it was
+39-44: 43 frames a second for 24 with the camera moving, and the incremental render's periodic full frames 38-44 ->
+23 ms.
+
+Verified:
+- web/client/test/raster.test.mjs: random triangles through the translated functions and the JavaScript they were
+  made from (every mode: low memory, low detail, hclip, blends, cut-out textures, a partial frame's row limits; also
+  coordinates the game never sends), and random models through the client's own text in two worlds, one all
+  JavaScript, one with the module (Model's and Pix3D's methods as written, both hand-over paths, the three modes of
+  the incremental render, replays over random regions): the same pixels, picks, Pix3D.hclip and trans, shared arrays
+  and recorded triangles, every time; PixMap's loops against theirs.
+- web/test/render-verify --raster on: its oracle draws each frame's reference into a plain array, so by the
+  JavaScript, and compares it with the build's frame from the module.
+
+diff --git a/src/client/Client.ts b/src/client/Client.ts
+index f02e9da..ebc5fbe 100644
+--- a/src/client/Client.ts
++++ b/src/client/Client.ts
+@@ -2280,7 +2280,7 @@ export class Client extends GameShell {
+ 
+         this.areaSide = new PixMap(190, 261, ...this.surfaceTarget('side'));
+ 
+-        this.areaGame = new PixMap(this.viewportWidth, this.viewportHeight, ...this.surfaceTarget('game'));
++        this.areaGame = new PixMap(this.viewportWidth, this.viewportHeight, ...this.surfaceTarget('game'), true); // custom (ios): patch 0037: the rasterizer module's frame
+         Pix2D.cls();
+ 
+         this.areaBackbase1 = new PixMap(496, 50);
+@@ -12276,7 +12276,7 @@ export class Client extends GameShell {
+         if (this.areaGame) {
+             if (resized) {
+                 // becomes the Pix2D target, which is where gameDrawMain expects it between frames
+-                this.areaGame = new PixMap(width, height, ...this.surfaceTarget('game'));
++                this.areaGame = new PixMap(width, height, ...this.surfaceTarget('game'), true); // (patch 0037: the rasterizer module's frame)
+                 Pix2D.cls();
+             } else {
+                 this.areaGame.retarget(...this.surfaceTarget('game'));
+diff --git a/src/client/GameShell.ts b/src/client/GameShell.ts
+index 74c7e12..761a661 100644
+--- a/src/client/GameShell.ts
++++ b/src/client/GameShell.ts
+@@ -25,6 +25,58 @@ interface SurfaceGesture {
+     rect: InputRect;
+ }
+ 
++// custom (ios): patch 0037: the main loop's wait between frames.
++// The loop sleeps `delta` ms with a timer set from the timer before it, and browsers hold such a nested timer to 4 ms
++// at least (Chromium and WebKit, from the fifth in a chain). So a frame that leaves 1-3 ms waited 4: a frame every
++// 21-22 ms where the work took 17, 46 a second for 50; and a loop already behind (delta 1, the minimum) lost 4 ms more
++// to every frame. A timer set from a message's task is not nested, so it fires when asked.
++// A loop that is behind waits for something else: the page's next frame. What a frame draws reaches the screen only
++// in the browser's own frame after it (a canvas is taken as it is then), and a loop that goes straight on can draw the
++// next one over it first: on a phone drawing 44 frames a second 34-36 were shown (27 of 38 with the old timer). So it
++// waits until that frame has been made (its requestAnimationFrame, then a task), which costs nothing when the page's
++// frame is already due, and then nearly every frame drawn is shown (97-99 %). FRAME_BEHIND_MS is only a net for a
++// page that makes no frame (two refreshes of a 60 Hz display: going on sooner draws a frame that is lost).
++// A hidden page keeps the plain timer, which the browser throttles.
++const FRAME_BEHIND_MS: number = 34;
++const frameChannel: MessageChannel | null = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null;
++const frameTasks: (() => void)[] = [];
++if (frameChannel) {
++    frameChannel.port1.onmessage = (): void => {
++        const task: (() => void) | undefined = frameTasks.shift();
++        task?.();
++    };
++}
++
++// runs `task` in a task of its own, soon (not nested in a timer)
++function frameTask(channel: MessageChannel, task: () => void): void {
++    frameTasks.push(task);
++    channel.port2.postMessage(0);
++}
++
++function frameSleep(ms: number): Promise<void> {
++    const channel: MessageChannel | null = frameChannel;
++    if (channel === null || typeof document === 'undefined' || document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') {
++        return sleep(ms);
++    }
++
++    return new Promise((resolve: () => void): void => {
++        if (ms > 1) {
++            frameTask(channel, (): void => void setTimeout(resolve, ms));
++            return;
++        }
++
++        let done: boolean = false;
++        const go = (): void => {
++            if (!done) {
++                done = true;
++                resolve();
++            }
++        };
++        requestAnimationFrame((): void => frameTask(channel, go));
++        frameTask(channel, (): void => void setTimeout(go, FRAME_BEHIND_MS));
++    });
++}
++
+ export default abstract class GameShell {
+     protected state: number = 0;
+     protected deltime: number = 20;
+@@ -227,7 +279,7 @@ export default abstract class GameShell {
+                 delta = this.mindel;
+             }
+ 
+-            await sleep(delta);
++            await frameSleep(delta); // custom (ios): patch 0037 (was sleep(delta))
+ 
+             while (count < 256) {
+                 this.mouseClickButton = this.nextMouseClickButton;
+diff --git a/src/dash3d/IncrRender.ts b/src/dash3d/IncrRender.ts
+index 886ea13..dab407a 100644
+--- a/src/dash3d/IncrRender.ts
++++ b/src/dash3d/IncrRender.ts
+@@ -1,5 +1,6 @@
+ import Pix2D from '#/graphics/Pix2D.js';
+ import PixMap from '#/graphics/PixMap.js';
++import Raster from '#/graphics/Raster.js';
+ import Pix3D from '#/dash3d/Pix3D.js';
+ 
+ import type Model from '#/dash3d/Model.js';
+@@ -239,7 +240,7 @@ export default class IncrRender {
+ 
+     private static ref: IncrStream = new IncrStream();
+     private static cur: IncrStream = new IncrStream();
+-    private static refCmd: Int32Array = new Int32Array(1 << 16); // the reference's triangles (Pix3D.incrCmd: this frame's)
++    private static refCmd: Int32Array = Raster.cmd(1) ?? new Int32Array(1 << 16); // the reference's triangles (Pix3D.incrCmd: this frame's); patch 0037: in the rasterizer module's memory when there is one
+     private static cursor: number = 0; // where the next item most likely is in the reference
+     // the reference's first item of each object, and the next one of the same object (sameObj; -1: none), built once a
+     // frame needs them. The Map is kept from frame to frame and an entry is believed only where the reference holds
+@@ -401,8 +402,9 @@ export default class IncrRender {
+         this.cols = cols;
+         this.order = new Int32Array(this.rows * cols);
+         this.frame3d = new Int32Array(w * h);
+-        this.scratch = new Int32Array(w * h);
+-        this.region = new Int32Array(this.rows * this.words);
++        // (patch 0037: in the rasterizer module's memory when there is one, so its triangle functions draw the region)
++        this.scratch = Raster.frame(Raster.FRAME_SCRATCH, w * h) ?? new Int32Array(w * h);
++        this.region = Raster.ints('REGION', this.rows * this.words); // (patch 0037: the rasterizer module's table when there is one)
+         this.ref.valid = false;
+     }
+ 
+@@ -620,8 +622,9 @@ export default class IncrRender {
+     private static rowExtents(): void {
+         const h: number = this.height;
+         if (this.rowMin.length !== h) {
+-            this.rowMin = new Int32Array(h);
+-            this.rowEnd = new Int32Array(h);
++            // (patch 0037: the rasterizer module's own tables when there is one: its span loops read them)
++            this.rowMin = Raster.ints('ROWMIN', h);
++            this.rowEnd = Raster.ints('ROWEND', h);
+         }
+         const shift: number = Pix3D.INCR_TILE_SHIFT;
+         const cols: number = this.cols;
+diff --git a/src/dash3d/Model.ts b/src/dash3d/Model.ts
+index 9ef6c96..6b29dbc 100644
+--- a/src/dash3d/Model.ts
++++ b/src/dash3d/Model.ts
+@@ -9,6 +9,7 @@ import { Int32Array2d, TypedArray1d } from '#/util/Arrays.js';
+ import PointNormal from '#/dash3d/PointNormal.js';
+ import ModelSource from '#/dash3d/ModelSource.js';
+ import IncrRender from '#/dash3d/IncrRender.js'; // custom (ios): patch 0029
++import Raster from '#/graphics/Raster.js'; // custom (ios): patch 0037
+ import type OnDemandProvider from '#/io/OnDemandProvider.js';
+ 
+ class Metadata {
+@@ -95,28 +96,41 @@ export default class Model extends ModelSource {
+     maxDepth: number = 0;
+     minDepth: number = 0;
+ 
+-    static faceClippedX: boolean[] = new TypedArray1d(4096, false);
+-    static faceNearClipped: boolean[] = new TypedArray1d(4096, false);
++    // custom (ios): patch 0037: shared with the rasterizer's module when there is one, as the vertex arrays below
++    // (bytes of its memory: 1 and 0 for true and false, read here only for their truth), and so are tmpPriorityFaces
++    // and the two depth arrays further down. A face of priority 10 or 11 that throws in render3 leaves its loop in
++    // render2 reading on past this draw's faces, into what earlier draws left in them.
++    static faceClippedX: boolean[] = (Raster.flags('FACE_CLIPX') as unknown as boolean[] | null) ?? new TypedArray1d(4096, false);
++    static faceNearClipped: boolean[] = (Raster.flags('FACE_NEAR') as unknown as boolean[] | null) ?? new TypedArray1d(4096, false);
+ 
+-    static vertexScreenX: Int32Array = new Int32Array(4096);
+-    static vertexScreenY: Int32Array = new Int32Array(4096);
+-    static vertexScreenZ: Int32Array = new Int32Array(4096);
++    // custom (ios): patch 0037: these six in the rasterizer module's memory when there is one (graphics/Raster.ts).
++    // A draw can read what the draw before left in them (a vertex's view-space coordinates are written only once a
++    // vertex of its model was behind the near plane), so the module's drawModel and the JavaScript below, which take
++    // turns, must see the same arrays.
++    static vertexScreenX: Int32Array = Raster.shared(0, 4096);
++    static vertexScreenY: Int32Array = Raster.shared(1, 4096);
++    static vertexScreenZ: Int32Array = Raster.shared(2, 4096);
+ 
+-    static vertexViewSpaceX: Int32Array = new Int32Array(4096);
+-    static vertexViewSpaceY: Int32Array = new Int32Array(4096);
+-    static vertexViewSpaceZ: Int32Array = new Int32Array(4096);
++    static vertexViewSpaceX: Int32Array = Raster.shared(3, 4096);
++    static vertexViewSpaceY: Int32Array = Raster.shared(4, 4096);
++    static vertexViewSpaceZ: Int32Array = Raster.shared(5, 4096);
++
++    // custom (ios): patch 0037: where rasterDraw copies a model's arrays for the module (null: no module)
++    private static readonly rasterStage: Int32Array[] | null = Raster.stage();
+ 
+     static tmpDepthFaceCount: Int32Array = new Int32Array(1500);
+     static tmpDepthFaces: Int32Array[] = new Int32Array2d(1500, 512);
+     static tmpPriorityFaceCount: Int32Array = new Int32Array(12);
+-    static tmpPriorityFaces: Int32Array[] = new Int32Array2d(12, 2000);
+-    static tmpPriority10FaceDepth: Int32Array = new Int32Array(2000);
+-    static tmpPriority11FaceDepth: Int32Array = new Int32Array(2000);
++    static tmpPriorityFaces: Int32Array[] = Raster.priorityFaces() ?? new Int32Array2d(12, 2000); // custom (ios): patch 0037: shared (see faceClippedX)
++    static tmpPriority10FaceDepth: Int32Array = Raster.ints('PRI10', 2000);
++    static tmpPriority11FaceDepth: Int32Array = Raster.ints('PRI11', 2000);
+     static tmpPriorityDepthSum: Int32Array = new Int32Array(12);
+ 
+-    static clippedX: Int32Array = new Int32Array(10);
+-    static clippedY: Int32Array = new Int32Array(10);
+-    static clippedColour: Int32Array = new Int32Array(10);
++    // custom (ios): patch 0037: shared with the rasterizer's module, as the vertex arrays above (render3ZClip reads
++    // what the face before left in them when a face has fewer than three vertices in front of the near plane)
++    static clippedX: Int32Array = Raster.clipped(0);
++    static clippedY: Int32Array = Raster.clipped(1);
++    static clippedColour: Int32Array = Raster.clipped(2);
+ 
+     static oX: number = 0; // animation origin x
+     static oY: number = 0; // animation origin y
+@@ -1807,6 +1821,12 @@ export default class Model extends ModelSource {
+             return;
+         }
+ 
++        // custom (ios): patch 0037: the rest in WebAssembly when the rasterizer's module may draw this frame's models
++        // (into one of its frames) and takes this one
++        if (Pix3D.raster !== null && this.rasterDraw(yaw, sinEyePitch, cosEyePitch, sinEyeYaw, cosEyeYaw, relativeX, relativeY, relativeZ, midZ, clipped, picking, typecode)) {
++            return;
++        }
++
+         const centerX: number = Pix3D.originX;
+         const centerY: number = Pix3D.originY;
+ 
+@@ -1866,6 +1886,123 @@ export default class Model extends ModelSource {
+         }
+     }
+ 
++    // custom (ios): patch 0037: the rest of worldRender2 (the vertex loop, render2, render3, render3ZClip) by the
++    // rasterizer's module (web/client/raster/model.ts: the same pixels, pick and Pix3D.hclip and trans, and the same
++    // triangles recorded while the incremental render records). False when it
++    // is not for the module: the frame or the model is not (an array missing or shorter than its count, an argument
++    // that is no int32), or the module found something the code below handles in its own way (an index out of range,
++    // a full bucket) and drew nothing. The caller then goes on as if it had not asked.
++    private rasterDraw(yaw: number, sinEyePitch: number, cosEyePitch: number, sinEyeYaw: number, cosEyeYaw: number, relativeX: number, relativeY: number, relativeZ: number, midZ: number, clipped: boolean, picking: boolean, typecode: number): boolean {
++        const raster = Pix3D.raster;
++        const stage: Int32Array[] | null = Model.rasterStage;
++        const points: number = this.numPoints;
++        const faces: number = this.numFaces;
++        const numT: number = this.numT;
++        const pointX: Int32Array | null = this.pointX;
++        const pointY: Int32Array | null = this.pointY;
++        const pointZ: Int32Array | null = this.pointZ;
++        const faceA: Int32Array | null = this.faceVertexA;
++        const faceB: Int32Array | null = this.faceVertexB;
++        const faceC: Int32Array | null = this.faceVertexC;
++        const colourA: Int32Array | null = this.faceColourA;
++        const colourB: Int32Array | null = this.faceColourB;
++        const colourC: Int32Array | null = this.faceColourC;
++        if (raster === null || stage === null || !pointX || !pointY || !pointZ || !faceA || !faceB || !faceC || !colourA || !colourB || !colourC) {
++            return false;
++        }
++        if (
++            !(points >= 0 && points <= 4096 && faces >= 0 && faces <= 4096 && numT >= 0 && numT <= 4096) ||
++            pointX.length < points || pointY.length < points || pointZ.length < points ||
++            faceA.length < faces || faceB.length < faces || faceC.length < faces ||
++            colourA.length < faces || colourB.length < faces || colourC.length < faces
++        ) {
++            return false;
++        }
++
++        const type: Int32Array | null = this.faceRenderType;
++        const priority: Int32Array | null = this.facePriority;
++        const alpha: Int32Array | null = this.faceAlpha;
++        const texture: Int32Array | null = this.faceColour;
++        const textureP: Int32Array | null = this.faceTextureP;
++        const textureM: Int32Array | null = this.faceTextureM;
++        const textureN: Int32Array | null = this.faceTextureN;
++        if ((type && type.length < faces) || (priority && priority.length < faces) || (alpha && alpha.length < faces)) {
++            return false;
++        }
++        const textures: boolean = !!texture && !!textureP && !!textureM && !!textureN && texture.length >= faces && textureP.length >= numT && textureM.length >= numT && textureN.length >= numT;
++
++        const minDepth: number = this.minDepth;
++        const maxDepth: number = this.maxDepth;
++        const trans: number = Pix3D.trans;
++        if (
++            (relativeX | 0) !== relativeX || (relativeY | 0) !== relativeY || (relativeZ | 0) !== relativeZ || (midZ | 0) !== midZ ||
++            (minDepth | 0) !== minDepth || (maxDepth | 0) !== maxDepth || maxDepth < 0 || !(trans >= 0 && trans <= 65535) || (trans | 0) !== trans ||
++            (picking && ((Model.mouseX | 0) !== Model.mouseX || (Model.mouseY | 0) !== Model.mouseY))
++        ) {
++            return false;
++        }
++        if (!Pix3D.rasterModels(faces)) {
++            return false;
++        }
++
++        Model.rasterCopy(stage[0], pointX, points);
++        Model.rasterCopy(stage[1], pointY, points);
++        Model.rasterCopy(stage[2], pointZ, points);
++        Model.rasterCopy(stage[3], faceA, faces);
++        Model.rasterCopy(stage[4], faceB, faces);
++        Model.rasterCopy(stage[5], faceC, faces);
++        Model.rasterCopy(stage[6], colourA, faces);
++        Model.rasterCopy(stage[7], colourB, faces);
++        Model.rasterCopy(stage[8], colourC, faces);
++        if (type) {
++            Model.rasterCopy(stage[9], type, faces);
++        }
++        if (priority) {
++            Model.rasterCopy(stage[10], priority, faces);
++        }
++        if (alpha) {
++            Model.rasterCopy(stage[11], alpha, faces);
++        }
++        if (textures) {
++            Model.rasterCopy(stage[12], texture!, faces);
++            Model.rasterCopy(stage[13], textureP!, numT);
++            Model.rasterCopy(stage[14], textureM!, numT);
++            Model.rasterCopy(stage[15], textureN!, numT);
++        }
++
++        // (while the incremental render records, the module records this model's triangles: Pix3D's statics go with it)
++        const mode: number = Pix3D.incrMode;
++        if (mode !== 0) {
++            Pix3D.rasterIncrIn();
++        }
++        const result: number = raster.drawModel(
++            points, faces, numT,
++            (type ? 1 : 0) | (priority ? 2 : 0) | (alpha ? 4 : 0) | (textures ? 8 : 0) | (clipped ? 16 : 0) | (picking ? 32 : 0) | (yaw !== 0 ? 64 : 0),
++            yaw !== 0 ? Pix3D.sinTable[yaw] : 0, yaw !== 0 ? Pix3D.cosTable[yaw] : 0, sinEyePitch, cosEyePitch, sinEyeYaw, cosEyeYaw,
++            relativeX, relativeY, relativeZ,
++            midZ, minDepth, maxDepth,
++            Model.mouseX, Model.mouseY, (Pix3D.hclip ? 1 : 0) | (trans << 1), mode
++        );
++        if (result === 0) {
++            return false;
++        }
++        if (mode !== 0) {
++            Pix3D.rasterIncrOut();
++        }
++
++        if ((result & 2) !== 0) {
++            Model.pickedEntityTypecode[Model.pickedCount++] = typecode;
++        }
++        Pix3D.hclip = (result & 4) !== 0;
++        Pix3D.trans = result >> 8;
++        return true;
++    }
++
++    // custom (ios): patch 0037: the first n ints of an array into the module's copy
++    private static rasterCopy(to: Int32Array, from: Int32Array, n: number): void {
++        to.set(from.length === n ? from : from.subarray(0, n));
++    }
++
+     private render2(clipped: boolean, picking: boolean, typecode: number): void {
+         // custom (ios): the same zeros in one native fill, and the depths the faces went to (minUsed..maxUsed): the
+         // loops below scan only those, as every other depth below maxDepth holds no face (300-420 models a frame each
+diff --git a/src/dash3d/Pix3D.ts b/src/dash3d/Pix3D.ts
+index 94f398a..2c5a471 100644
+--- a/src/dash3d/Pix3D.ts
++++ b/src/dash3d/Pix3D.ts
+@@ -1,5 +1,6 @@
+ import Pix2D from '#/graphics/Pix2D.js';
+ import Pix8 from '#/graphics/Pix8.js';
++import Raster, { type RasterModule } from '#/graphics/Raster.js'; // custom (ios): patch 0037
+ 
+ import JagFile from '#/io/JagFile.js';
+ import { Int32Array2d, TypedArray1d } from '#/util/Arrays.js';
+@@ -11,11 +12,13 @@ export default class Pix3D extends Pix2D {
+     static lowMem: boolean = false;
+     static lowDetail: boolean = true;
+ 
+-    static divTable: Int32Array = new Int32Array(512);
+-    static divTable2: Int32Array = new Int32Array(2048);
++    // custom (ios): patch 0037: divTable and colourTable in the rasterizer module's memory when there is one
++    // (graphics/Raster.ts), where its triangle functions read them
++    static divTable: Int32Array = Raster.ints('DIV', 512);
++    static divTable2: Int32Array = Raster.ints('DIV2', 2048);
+     static sinTable: Int32Array = new Int32Array(2048);
+     static cosTable: Int32Array = new Int32Array(2048);
+-    static colourTable: Int32Array = new Int32Array(65536);
++    static colourTable: Int32Array = Raster.ints('COLOUR', 65536);
+ 
+     static textures: (Pix8 | null)[] = new TypedArray1d(50, null);
+     private static texTrans: boolean[] = new TypedArray1d(50, false);
+@@ -47,7 +50,7 @@ export default class Pix3D extends Pix2D {
+     static incrMode: number = 0;
+     static incrGen: number = 0; // bumped by whatever changes how every triangle draws (colours, textures, clipping)
+     static readonly incrTexVersion: Int32Array = new Int32Array(50); // per texture: bumped when its texels are dropped
+-    static incrCmd: Int32Array = new Int32Array(1 << 16);
++    static incrCmd: Int32Array = Raster.cmd(0) ?? new Int32Array(1 << 16); // (patch 0037: in the rasterizer module's memory when there is one)
+     static incrCmdLen: number = 0;
+     // the current item's box (incrX0 > incrX1: none yet) and flags (1: a blended triangle)
+     static incrX0: number = 0;
+@@ -74,6 +77,152 @@ export default class Pix3D extends Pix2D {
+     private static ibY0: number = 0;
+     private static ibY1: number = 0;
+ 
++    // custom (ios): patch 0037: the rasterizer's WebAssembly module (graphics/Raster.ts), or null. gouraudTriangle,
++    // flatTriangle and textureTriangle hand a triangle to it when the frame being drawn is one of its frames and what
++    // they read from Pix2D and Pix3D is what the module was last told (rasterReady): every pixel as the JavaScript
++    // below draws it (web/client/test/raster.test.mjs, web/test/render-verify), in a fraction of the time on a phone
++    // whose JavaScript is slow (an Android WebView on a mid-range phone: 2.4-3.5 times as fast for the span loops).
++    // Anything else, a model drawn into an item's icon, the side panel or the chatbox, is drawn here as before.
++    static readonly raster: RasterModule | null = Raster.module;
++    private static readonly rasterScan: Int32Array | null = Raster.module ? Raster.ints('SCAN', Raster.rows) : null;
++    private static rasterPool: boolean = false; // the texel pool's slots are in the module's memory
++    // what the module was last told, and whether it may draw (rasterSync)
++    private static rOk: boolean = false;
++    private static rPixels: Int32Array | null = null;
++    private static rScanline: Int32Array | null = null;
++    private static rRowMin: Int32Array | null = null;
++    private static rWidth: number = -1;
++    private static rHeight: number = -1;
++    private static rClipMaxY: number = -1;
++    private static rSizeX: number = -1;
++    private static rOriginX: number = -1;
++    private static rOriginY: number = -1;
++    private static rLowMem: boolean = false;
++    private static rLowDetail: boolean = false;
++
++    // custom (ios): patch 0037: whether the module may draw a model's placement whole (Model.rasterDraw): one of the
++    // module's frames, the texels in its memory, and its way to ask for them (rasterTexels) in place
++    static rasterModels(faces: number): boolean {
++        if (!this.rasterPool || !this.rasterHooked || !this.rasterReady()) {
++            return false;
++        }
++        if (this.incrMode === 0) {
++            return true;
++        }
++        // recording (incrMode 1 or 3): into the module's memory, with room for every triangle the model can give (two
++        // for a face the near plane cuts, 25 ints for a textured one)
++        return this.rasterIncr !== null && Raster.isCmd(this.incrCmd) && this.incrCmdLen + faces * 50 + 64 <= this.incrCmd.length;
++    }
++
++    // custom (ios): patch 0037: the incremental render's statics to the module before it records a model's triangles,
++    // and back (web/client/raster/prelude.ts, INCR)
++    private static readonly rasterIncr: Int32Array | null = Raster.incr();
++
++    static rasterIncrIn(): void {
++        const incr: Int32Array | null = this.rasterIncr;
++        if (incr !== null) {
++            incr[0] = this.incrCmd.byteOffset;
++            incr[1] = this.incrCmdLen;
++            incr[2] = this.incrX0;
++            incr[3] = this.incrX1;
++            incr[4] = this.incrY0;
++            incr[5] = this.incrY1;
++            incr[6] = this.incrFlags;
++        }
++    }
++
++    static rasterIncrOut(): void {
++        const incr: Int32Array | null = this.rasterIncr;
++        if (incr !== null) {
++            this.incrCmdLen = incr[1];
++            this.incrX0 = incr[2];
++            this.incrX1 = incr[3];
++            this.incrY0 = incr[4];
++            this.incrY1 = incr[5];
++            this.incrFlags = incr[6];
++        }
++    }
++
++    // custom (ios): patch 0037: what textureTriangle does first, for the module's drawModel (its import `texels`):
++    // getTexels and opaque. The texels' address, bit 0 set when opaque, or 0 for none.
++    static rasterTexels(id: number): number {
++        const texels: Int32Array | null = this.getTexels(id);
++        this.opaque = !this.texTrans[id];
++        return texels === null ? 0 : texels.byteOffset | (this.opaque ? 1 : 0);
++    }
++
++    private static rasterHooked: boolean = false;
++
++    static {
++        if (Raster.hooks !== null && this.raster !== null) {
++            Raster.hooks.texels = (id: number): number => Pix3D.rasterTexels(id);
++            this.rasterHooked = true;
++        }
++    }
++
++    // custom (ios): patch 0037: whether the module may draw the next triangle. A triangle function reads these and
++    // nothing else of Pix2D and Pix3D (but hclip, trans and opaque, which go with each call): web/client/raster/gen.mjs
++    // refuses to translate one that reads more.
++    private static rasterReady(): boolean {
++        if (
++            Pix2D.pixels !== this.rPixels || this.scanline !== this.rScanline || this.incrRowMin !== this.rRowMin ||
++            Pix2D.width !== this.rWidth || Pix2D.height !== this.rHeight || Pix2D.clipMaxY !== this.rClipMaxY || Pix2D.sizeX !== this.rSizeX ||
++            this.originX !== this.rOriginX || this.originY !== this.rOriginY || this.lowMem !== this.rLowMem || this.lowDetail !== this.rLowDetail
++        ) {
++            this.rasterSync();
++        }
++        return this.rOk;
++    }
++
++    // custom (ios): patch 0037: tells the module what changed, if it may draw this frame at all: one of its frames
++    // (padded, so a span outside the frame harms nothing), a scanline table whose rows all lie in it (the triangle
++    // functions clip to 0..clipMaxY and take a row's offset from the table: in JavaScript a row outside the frame
++    // draws nothing, the module would write wherever it says), and a partial frame's row limits in its memory
++    // (IncrRender.rowExtents).
++    private static rasterSync(): void {
++        const raster: RasterModule | null = this.raster;
++        const pixels: Int32Array = Pix2D.pixels;
++        const scanline: Int32Array = this.scanline;
++        const rowMin: Int32Array | null = this.incrRowMin;
++        const width: number = Pix2D.width;
++        const maxY: number = Pix2D.clipMaxY;
++
++        this.rPixels = pixels;
++        this.rScanline = scanline;
++        this.rRowMin = rowMin;
++        this.rWidth = width;
++        this.rHeight = Pix2D.height;
++        this.rClipMaxY = maxY;
++        this.rSizeX = Pix2D.sizeX;
++        this.rOriginX = this.originX;
++        this.rOriginY = this.originY;
++        this.rLowMem = this.lowMem;
++        this.rLowDetail = this.lowDetail;
++        this.rOk = false;
++
++        const scan: Int32Array | null = this.rasterScan;
++        if (raster === null || scan === null || pixels.byteOffset === 0 || !Raster.isFrame(pixels)) {
++            return;
++        }
++        if (width <= 0 || Pix2D.height <= 0 || width * Pix2D.height !== pixels.length || maxY < 0 || maxY > scanline.length || scanline.length > scan.length || Pix2D.sizeX > width) {
++            return;
++        }
++        const last: number = pixels.length - width;
++        for (let y: number = 0; y < maxY; y++) {
++            const off: number = scanline[y];
++            if (off < 0 || off > last) {
++                return;
++            }
++        }
++        if (rowMin !== null && (!Raster.isTable(rowMin, 'ROWMIN') || !Raster.isTable(this.incrRowEnd, 'ROWEND') || rowMin.length * width < pixels.length || this.incrRowEnd.length < rowMin.length)) {
++            return;
++        }
++
++        scan.set(scanline);
++        raster.setState(pixels.byteOffset, pixels.length, width, Pix2D.height, maxY, Pix2D.sizeX, this.originX, this.originY, (this.lowMem ? 1 : 0) | (this.lowDetail ? 2 : 0) | (rowMin !== null ? 4 : 0));
++        this.rOk = true;
++    }
++
+     // custom (ios): the box of pixels a triangle can write, clamped to the frame (false: it writes none). Its rows lie
+     // between the vertices' (the edges step one row at a time from the top vertex to the bottom one), and its spans
+     // between the vertices' x: each edge's 16.16 x moves from one vertex towards the next by a slope rounded towards
+@@ -202,6 +351,23 @@ export default class Pix3D extends Pix2D {
+     // custom (ios): draws the recorded triangles in [start, end) whose box touches the draw region, in their order
+     // (incrMode 0)
+     static incrReplay(start: number, end: number): void {
++        // custom (ios): patch 0037: by the rasterizer's module (web/client/raster/model.ts, replay: this loop) when the
++        // frame, the recorded triangles and the region's bits are all in its memory
++        const raster: RasterModule | null = this.raster;
++        const incr: Int32Array | null = this.rasterIncr;
++        if (raster !== null && incr !== null && this.rasterPool && this.rasterHooked && Raster.isCmd(this.incrCmd) && Raster.isTable(this.incrDraw, 'REGION') && this.rasterReady()) {
++            const area: number = raster.replay(this.incrCmd.byteOffset, start, end, this.incrDraw.byteOffset, this.incrDraw.length, this.incrWords);
++            if (LC_INCR_VERIFY) {
++                this.incrDrawnArea += area;
++            }
++            const last: number = incr[7];
++            if (last !== -1) {
++                this.hclip = (last & 1) !== 0;
++                this.trans = last >> 1;
++            }
++            return;
++        }
++
+         const cmd: Int32Array = this.incrCmd;
+         let i: number = start;
+ 
+@@ -297,6 +463,16 @@ export default class Pix3D extends Pix2D {
+             this.texelPool = new Int32Array2d(size, 65536);
+         }
+ 
++        // custom (ios): patch 0037: the pool in the rasterizer module's memory when there is one, all of it or none
++        // (the module's textureTriangle takes a texture's texels by their address)
++        this.rasterPool = false;
++        if (Raster.texels(size - 1, 65536) !== null) {
++            for (let i: number = 0; i < size; i++) {
++                this.texelPool[i] = Raster.texels(i, this.lowMem ? 16384 : 65536);
++            }
++            this.rasterPool = true;
++        }
++
+         this.activeTexels.fill(null);
+     }
+ 
+@@ -561,6 +737,20 @@ export default class Pix3D extends Pix2D {
+             }
+         }
+ 
++        // custom (ios): patch 0037: the rest in WebAssembly (the module is made from the lines below), when the frame
++        // being drawn is one of the module's and every argument is an int32, as the game's are (the lines below then
++        // compute in int32 too; with anything else, a coordinate read past an array's end, they have their own ways)
++        if (
++            Pix3D.raster !== null &&
++            (xA | 0) === xA && (xB | 0) === xB && (xC | 0) === xC && (yA | 0) === yA && (yB | 0) === yB && (yC | 0) === yC &&
++            (colourA | 0) === colourA && (colourB | 0) === colourB && (colourC | 0) === colourC &&
++            this.rasterReady()
++        ) {
++            Pix3D.raster.drawGouraud(xA, xB, xC, yA, yB, yC, colourA, colourB, colourC, (this.hclip ? 1 : 0) | (this.trans << 2));
++            return;
++        }
++        // lc-raster: body
++
+         let xStepAB: number = 0;
+         let colourStepAB: number = 0;
+         if (yB !== yA) {
+@@ -1305,6 +1495,17 @@ export default class Pix3D extends Pix2D {
+             }
+         }
+ 
++        // custom (ios): patch 0037: the rest in WebAssembly, as gouraudTriangle
++        if (
++            Pix3D.raster !== null &&
++            (xA | 0) === xA && (xB | 0) === xB && (xC | 0) === xC && (yA | 0) === yA && (yB | 0) === yB && (yC | 0) === yC && (colour | 0) === colour &&
++            this.rasterReady()
++        ) {
++            Pix3D.raster.drawFlat(xA, xB, xC, yA, yB, yC, colour, (this.hclip ? 1 : 0) | (this.trans << 2));
++            return;
++        }
++        // lc-raster: body
++
+         let xStepAB: number = 0;
+         if (yB !== yA) {
+             xStepAB = (((xB - xA) << 16) / (yB - yA)) | 0;
+@@ -1919,6 +2120,26 @@ export default class Pix3D extends Pix2D {
+             }
+         }
+ 
++        // custom (ios): patch 0037: the rest in WebAssembly, as gouraudTriangle. The texels are in the module's memory
++        // (initPool: rasterPool); with none (a texture not loaded) nothing below draws
++        if (
++            Pix3D.raster !== null && this.rasterPool &&
++            (xA | 0) === xA && (xB | 0) === xB && (xC | 0) === xC && (yA | 0) === yA && (yB | 0) === yB && (yC | 0) === yC &&
++            (shadeA | 0) === shadeA && (shadeB | 0) === shadeB && (shadeC | 0) === shadeC &&
++            (originX | 0) === originX && (originY | 0) === originY && (originZ | 0) === originZ &&
++            (txB | 0) === txB && (txC | 0) === txC && (tyB | 0) === tyB && (tyC | 0) === tyC && (tzB | 0) === tzB && (tzC | 0) === tzC &&
++            this.rasterReady()
++        ) {
++            if (texels !== null) {
++                Pix3D.raster.drawTexture(
++                    xA, xB, xC, yA, yB, yC, shadeA, shadeB, shadeC, originX, originY, originZ, txB, txC, tyB, tyC, tzB, tzC,
++                    texels.byteOffset, (this.hclip ? 1 : 0) | (this.opaque ? 2 : 0) | (this.trans << 2)
++                );
++            }
++            return;
++        }
++        // lc-raster: body
++
+         const verticalX: number = originX - txB;
+         const verticalY: number = originY - tyB;
+         const verticalZ: number = originZ - tzB;
+diff --git a/src/graphics/PixMap.ts b/src/graphics/PixMap.ts
+index 7aeb9b8..21498b8 100644
+--- a/src/graphics/PixMap.ts
++++ b/src/graphics/PixMap.ts
+@@ -1,6 +1,7 @@
+ import { lcPlatform } from '#/client/LcHost.js'; // custom (ios)
+ import { canvas2d } from '#/graphics/Canvas.js';
+ import Pix2D from '#/graphics/Pix2D.js';
++import Raster, { type RasterModule } from '#/graphics/Raster.js'; // custom (ios): patch 0037
+ 
+ export default class PixMap {
+     readonly data: Int32Array;
+@@ -49,6 +50,12 @@ export default class PixMap {
+     private sentGeneration: number = -1;
+     private static readonly KEEP_MS: number = 2000;
+ 
++    // custom (ios): patch 0037: the game's 3D frame (`raster` in the constructor) is in the rasterizer module's memory
++    // when there is one (graphics/Raster.ts): `data`, so the module's triangle functions draw into it (Pix3D), and
++    // `shown` and the ImageData's bytes (`paint`), so its loops stand in for drawChanges' and prepareCanvas' (the same
++    // pixels and rect: web/client/test/raster.test.mjs). null: plain arrays, as every other PixMap.
++    private readonly raster: RasterModule | null = null;
++
+     // custom (ios): every PixMap sends its whole frame at its next draw (see changesOnly)
+     static invalidate(): void {
+         PixMap.generation++;
+@@ -59,15 +66,41 @@ export default class PixMap {
+         return PixMap.generation;
+     }
+ 
+-    constructor(width: number, height: number, ctx: CanvasRenderingContext2D = canvas2d, own: boolean = false) {
++    constructor(width: number, height: number, ctx: CanvasRenderingContext2D = canvas2d, own: boolean = false, raster: boolean = false) {
+         this.width = width;
+         this.height = height;
+-        this.data = new Int32Array(width * height);
+ 
+         this.ctx = ctx;
+         this.own = own;
+-        this.img = this.ctx.createImageData(width, height);
+-        this.paint = new Uint32Array(this.img.data.buffer);
++
++        // custom (ios): patch 0037: see `raster`
++        let data: Int32Array | null = null;
++        let img: ImageData | null = null;
++        if (raster && Raster.module !== null) {
++            try {
++                const n: number = width * height;
++                data = Raster.frame(Raster.FRAME_GAME, n);
++                const paint: Int32Array | null = Raster.frame(Raster.FRAME_PAINT, n);
++                const shown: Int32Array | null = Raster.frame(Raster.FRAME_SHOWN, n);
++                if (data !== null && paint !== null && shown !== null) {
++                    img = new ImageData(new Uint8ClampedArray(paint.buffer, paint.byteOffset, n * 4), width, height);
++                    this.shown = shown;
++                    this.raster = Raster.module;
++                } else {
++                    data = null;
++                }
++            } catch (_e) {
++                // (an ImageData that cannot be over the module's memory: plain arrays)
++                data = null;
++                img = null;
++                this.shown = null;
++                this.raster = null;
++            }
++        }
++
++        this.data = data ?? new Int32Array(width * height);
++        this.img = img ?? this.ctx.createImageData(width, height);
++        this.paint = new Uint32Array(this.img.data.buffer, this.img.data.byteOffset, width * height);
+ 
+         this.setPixels();
+     }
+@@ -148,6 +181,23 @@ export default class PixMap {
+         const width: number = this.width;
+         const height: number = this.height;
+ 
++        // custom (ios): patch 0037: the loop below, in the rasterizer's module
++        const raster: RasterModule | null = this.raster;
++        if (raster !== null) {
++            if (raster.changes(data.byteOffset, shown.byteOffset, paint.byteOffset, width, height) === 0) {
++                return;
++            }
++
++            if (lcPlatform() === 'android') {
++                this.ctx.putImageData(this.img, x, y);
++            } else {
++                const left: number = raster.changedLeft();
++                const top: number = raster.changedTop();
++                this.ctx.putImageData(this.img, x, y, left, top, raster.changedRight() - left + 1, raster.changedBottom() - top + 1);
++            }
++            return;
++        }
++
+         // the changed pixels' bounding rect, rows top..bottom and columns left..right
+         let top: number = -1;
+         let bottom: number = -1;
+@@ -208,6 +258,12 @@ export default class PixMap {
+         const paint = this.paint;
+         const len = data.length;
+ 
++        // custom (ios): patch 0037: the loops below, in the rasterizer's module
++        if (this.raster !== null) {
++            this.raster.convert(data.byteOffset, paint.byteOffset, len);
++            return;
++        }
++
+         let i = 0;
+         const unroll = len - (len % 4);
+ 
+diff --git a/src/graphics/Raster.ts b/src/graphics/Raster.ts
+new file mode 100644
+index 0000000..c70b5af
+--- /dev/null
++++ b/src/graphics/Raster.ts
+@@ -0,0 +1,247 @@
++// custom (ios): patch 0037: the rasterizer's WebAssembly module, as the page hands it over.
++//
++// web/client/raster makes the module from dash3d/Pix3D.ts's triangle functions (gouraudTriangle, flatTriangle,
++// textureTriangle and their span loops, translated line for line) and PixMap's two loops; the host page instantiates
++// it before it imports the client and leaves its exports in globalThis.__LC_RASTER__ (web/host/host.js). Without it (no
++// WebAssembly: Lockdown Mode; a page that never loaded it: the World map, the tests' stubs) `module` is null and
++// everything draws in JavaScript, as before.
++//
++// It also draws a model's placement whole (Model.rasterDraw: the vertex transform, the faces' sort and their triangles),
++// from arrays the client copies in for the draw (stage) and over Model's own static vertex arrays, which are arrays
++// over the module's memory for that (shared): see web/client/raster/model.ts. For the incremental render (patch 0029)
++// it records a model's triangles as Pix3D.incrTriangle does and draws recorded ones again (Pix3D.incrReplay): the two
++// buffers of recorded triangles (cmd), the draw region's bits (ints 'REGION') and the statics that go to and fro
++// around a call (incr) are in its memory too.
++//
++// The module has one fixed memory and no allocator: what it reads and writes lives at the places its exports name, and
++// this class gives the client typed arrays over them. The memory is never grown, so the arrays stay attached.
++// - tables: Pix3D.divTable and colourTable are arrays over the module's (ints), filled by the code that always did;
++// - the texel pool: Pix3D.initPool's slots (texels);
++// - frames: FRAME_SLOTS frames of up to FRAME_PIXELS pixels, each with PAD pixels of padding on both sides (a span the
++//   JavaScript would write outside its frame, and drop, lands there). One per role, so making one again (a resize)
++//   takes the same memory: the game's 3D frame (PixMap `data`), what its canvas shows (`shown`), its ImageData
++//   (`paint`), and IncrRender's scratch frame. A frame too large for a slot is a plain array, drawn by JavaScript.
++export interface RasterModule {
++    memory: WebAssembly.Memory;
++    DIV: WebAssembly.Global;
++    SCAN: WebAssembly.Global;
++    ROWS: WebAssembly.Global;
++    ROWMIN: WebAssembly.Global;
++    ROWEND: WebAssembly.Global;
++    COLOUR: WebAssembly.Global;
++    TEX: WebAssembly.Global;
++    TEX_SLOTS: WebAssembly.Global;
++    MODEL: WebAssembly.Global;
++    MODEL_MAX: WebAssembly.Global;
++    MODEL_ARRAYS: WebAssembly.Global;
++    VERTEX: WebAssembly.Global;
++    DIV2: WebAssembly.Global;
++    CLIPPED: WebAssembly.Global;
++    FACE_NEAR: WebAssembly.Global;
++    FACE_CLIPX: WebAssembly.Global;
++    PRI_FACES: WebAssembly.Global;
++    PRI10: WebAssembly.Global;
++    PRI11: WebAssembly.Global;
++    INCR: WebAssembly.Global;
++    REGION: WebAssembly.Global;
++    REGION_INTS: WebAssembly.Global;
++    CMD: WebAssembly.Global;
++    CMD_INTS: WebAssembly.Global;
++    FRAMES: WebAssembly.Global;
++    FRAME_SLOTS: WebAssembly.Global;
++    FRAME_PIXELS: WebAssembly.Global;
++    PAD: WebAssembly.Global;
++    END: WebAssembly.Global;
++    setState(pixels: number, len: number, width: number, height: number, clipMaxY: number, sizeX: number, originX: number, originY: number, flags: number): void;
++    drawGouraud(xA: number, xB: number, xC: number, yA: number, yB: number, yC: number, colourA: number, colourB: number, colourC: number, flags: number): void;
++    drawFlat(xA: number, xB: number, xC: number, yA: number, yB: number, yC: number, colour: number, flags: number): void;
++    drawModel(
++        numPoints: number, numFaces: number, numT: number, has: number,
++        sinYaw: number, cosYaw: number, sinEyePitch: number, cosEyePitch: number, sinEyeYaw: number, cosEyeYaw: number,
++        relativeX: number, relativeY: number, relativeZ: number,
++        midZ: number, minDepth: number, maxDepth: number,
++        mouseX: number, mouseY: number, state: number, mode: number
++    ): number;
++    replay(cmd: number, start: number, end: number, region: number, regionInts: number, words: number): number;
++    drawTexture(
++        xA: number, xB: number, xC: number,
++        yA: number, yB: number, yC: number,
++        shadeA: number, shadeB: number, shadeC: number,
++        originX: number, originY: number, originZ: number,
++        txB: number, txC: number,
++        tyB: number, tyC: number,
++        tzB: number, tzC: number,
++        texels: number, flags: number
++    ): void;
++    convert(data: number, paint: number, len: number): void;
++    changes(data: number, shown: number, paint: number, width: number, height: number): number;
++    changedLeft(): number;
++    changedTop(): number;
++    changedRight(): number;
++    changedBottom(): number;
++}
++
++export type RasterTable = 'DIV' | 'DIV2' | 'COLOUR' | 'SCAN' | 'ROWMIN' | 'ROWEND' | 'REGION' | 'PRI10' | 'PRI11';
++
++// what the module calls in the page (its imports, which host.js passes on): set by Pix3D
++export interface RasterHooks {
++    texels: ((id: number) => number) | null;
++}
++
++export default class Raster {
++    static readonly module: RasterModule | null = Raster.find();
++    static readonly buffer: ArrayBuffer | null = Raster.module ? Raster.module.memory.buffer : null;
++    static readonly hooks: RasterHooks | null = Raster.module ? ((globalThis as unknown as { __LC_RASTER_HOOKS__?: RasterHooks }).__LC_RASTER_HOOKS__ ?? null) : null;
++
++    // the frames' roles
++    static readonly FRAME_GAME: number = 0;
++    static readonly FRAME_SHOWN: number = 1;
++    static readonly FRAME_PAINT: number = 2;
++    static readonly FRAME_SCRATCH: number = 3;
++
++    static readonly rows: number = Raster.module ? Number(Raster.module.ROWS.value) : 0;
++    private static readonly framesAt: number = Raster.module ? Number(Raster.module.FRAMES.value) : 0;
++
++    private static find(): RasterModule | null {
++        try {
++            const module: RasterModule | undefined = (globalThis as unknown as { __LC_RASTER__?: RasterModule }).__LC_RASTER__;
++            if (!module || !(module.memory instanceof WebAssembly.Memory) || module.memory.buffer.byteLength < Number(module.END.value)) {
++                return null;
++            }
++            return module;
++        } catch (_e) {
++            return null;
++        }
++    }
++
++    // n ints at one of the module's tables, or a plain array: without the module, or when the table holds fewer
++    static ints(table: RasterTable, n: number): Int32Array {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return new Int32Array(n);
++        }
++        const holds: number = table === 'DIV' ? 512 : table === 'DIV2' ? 2048 : table === 'COLOUR' ? 65536 : table === 'REGION' ? Number(module.REGION_INTS.value) : table === 'PRI10' || table === 'PRI11' ? 2000 : this.rows;
++        if (n > holds) {
++            return new Int32Array(n);
++        }
++        return new Int32Array(this.buffer, Number(module[table].value), n);
++    }
++
++    // one of the two buffers of recorded triangles (Pix3D.incrCmd, IncrRender's reference), or null without the module
++    static cmd(i: number): Int32Array | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null || i >= 2) {
++            return null;
++        }
++        const n: number = Number(module.CMD_INTS.value);
++        return new Int32Array(this.buffer, Number(module.CMD.value) + i * n * 4, n);
++    }
++
++    // whether an array is one of those two (one that outgrew its buffer is a plain array)
++    static isCmd(a: Int32Array): boolean {
++        const module: RasterModule | null = this.module;
++        if (module === null || a.byteOffset === 0) {
++            return false;
++        }
++        const at: number = Number(module.CMD.value);
++        const n: number = Number(module.CMD_INTS.value);
++        return (a.byteOffset === at || a.byteOffset === at + n * 4) && a.length === n && a.buffer === this.buffer;
++    }
++
++    // the incremental render's statics around a call (web/client/raster/prelude.ts, INCR: 8 ints), or null
++    static incr(): Int32Array | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return null;
++        }
++        return new Int32Array(this.buffer, Number(module.INCR.value), 8);
++    }
++
++    // Model's static vertex array i (vertexScreenX/Y/Z, vertexViewSpaceX/Y/Z: n ints), in the module's memory when
++    // there is one: its drawModel and the JavaScript both use them
++    static shared(i: number, n: number): Int32Array {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null || i >= 6 || n > Number(module.MODEL_MAX.value)) {
++            return new Int32Array(n);
++        }
++        return new Int32Array(this.buffer, Number(module.VERTEX.value) + i * Number(module.MODEL_MAX.value) * 4, n);
++    }
++
++    // Model's clippedX, clippedY or clippedColour (i 0, 1, 2: 10 ints), shared as the vertex arrays are
++    static clipped(i: number): Int32Array {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return new Int32Array(10);
++        }
++        return new Int32Array(this.buffer, Number(module.CLIPPED.value) + i * 40, 10);
++    }
++
++    // Model's faceNearClipped or faceClippedX (4096 flags), shared too: bytes of the module's memory, which read as 1
++    // and 0 where the client's own arrays hold true and false. Null without the module (the client keeps its arrays).
++    static flags(which: 'FACE_NEAR' | 'FACE_CLIPX'): Uint8Array | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return null;
++        }
++        return new Uint8Array(this.buffer, Number(module[which].value), Number(module.MODEL_MAX.value));
++    }
++
++    // Model's tmpPriorityFaces (12 rows of 2000 ints), shared too, or null
++    static priorityFaces(): Int32Array[] | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return null;
++        }
++        const rows: Int32Array[] = [];
++        for (let i: number = 0; i < 12; i++) {
++            rows.push(new Int32Array(this.buffer, Number(module.PRI_FACES.value) + i * 2000 * 4, 2000));
++        }
++        return rows;
++    }
++
++    // where a model's arrays are copied for drawModel (the order of model.ts's M_ constants), or null
++    static stage(): Int32Array[] | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null) {
++            return null;
++        }
++        const max: number = Number(module.MODEL_MAX.value);
++        const arrays: Int32Array[] = [];
++        for (let i: number = 0; i < Number(module.MODEL_ARRAYS.value); i++) {
++            arrays.push(new Int32Array(this.buffer, Number(module.MODEL.value) + i * max * 4, max));
++        }
++        return arrays;
++    }
++
++    // the texel pool's slot i (n ints, at most 65536), or null: no module, or no such slot
++    static texels(i: number, n: number): Int32Array | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null || i >= Number(module.TEX_SLOTS.value) || n > 65536) {
++            return null;
++        }
++        return new Int32Array(this.buffer, Number(module.TEX.value) + i * 65536 * 4, n);
++    }
++
++    // a frame of `pixels` pixels in the slot of its role, zeroed, or null: no module, or too large for a slot.
++    // The one made before in that slot is the same memory: it must be out of use.
++    static frame(slot: number, pixels: number): Int32Array | null {
++        const module: RasterModule | null = this.module;
++        if (module === null || this.buffer === null || slot >= Number(module.FRAME_SLOTS.value) || pixels > Number(module.FRAME_PIXELS.value)) {
++            return null;
++        }
++        const pad: number = Number(module.PAD.value);
++        const frame: Int32Array = new Int32Array(this.buffer, this.framesAt + (slot * (Number(module.FRAME_PIXELS.value) + 2 * pad) + pad) * 4, pixels);
++        frame.fill(0);
++        return frame;
++    }
++
++    // whether an array is one of the frames (padded: the triangle functions may draw into it)
++    static isFrame(a: Int32Array): boolean {
++        return a.byteOffset >= this.framesAt && this.framesAt !== 0 && a.buffer === this.buffer;
++    }
++
++    // whether an array is the module's table of that name
++    static isTable(a: Int32Array, table: RasterTable): boolean {
++        return this.module !== null && a.byteOffset === Number(this.module[table].value) && a.buffer === this.buffer;
++    }
++}

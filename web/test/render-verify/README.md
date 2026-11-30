@@ -31,6 +31,7 @@ node web/test/render-verify/run.mjs --game build/tmp/rv-game --engine both --imp
 | `--scale <f>` | multiplies every hold (0.15 for a quick pass that still runs every step) |
 | `--out <dir>` | results; default `build/tmp/render-verify` |
 | `--platform android` | Chrome only: the page as the Android app runs it (`../android-stub.mjs`: the Android user agent and native object, the Medium Phone AVD's 914x411 at 2.625, an 800x360 world; patch 0026 then sends whole frames). Results as `chrome-android-<session>.json` |
+| `--raster on\|off\|any` | the rasterizer's WebAssembly module (client patch 0037): `on` fails the run unless the build's frames are drawn by it (the oracle's reference is drawn into a plain array, so by the JavaScript: every checked frame then also compares the two); `off` leaves the module out, as a browser without WebAssembly does; `any` (the default) takes what the build does. The result's `raster` says which it was |
 | `--port <n>` | the page server (n) and Chrome's debugging port (n+1); default 47660 |
 | `--probe <module.mjs>` | development: after the session's setup, run the module's `run(ctx)` instead of the scenarios |
 

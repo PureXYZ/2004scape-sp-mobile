@@ -25,7 +25,7 @@ path, and some engine tests use the macOS JavaScriptCore shell. Windows is untes
 
 ```sh
 node scripts/fetch-upstream.mjs     # the pinned Lost City sources (Engine-TS, Content, Client-TS) into upstream/
-(cd web && npm ci)                  # the build tools: esbuild, fflate, node-forge
+(cd web && npm ci)                  # the build tools: esbuild, fflate, node-forge, assemblyscript
 node scripts/build-web.mjs          # build/Game (the first build packs the game data: about 10 s more)
 ```
 
@@ -231,6 +231,7 @@ node web/test/render-verify/run.mjs       # every 3D frame against upstream's fu
 node web/test/upstream.test.mjs           # the upstream pins, the resolver and fetch-upstream
 node web/test/bzip2.test.mjs              # libbzip2 for the client's archives: the same bytes as its own decoder, and the fallback
 node web/client/test/typecheck.mjs        # the patched client type-checks like upstream
+node web/client/test/raster.test.mjs      # the rasterizer's WebAssembly module draws what the client's JavaScript does (a few minutes)
 node web/client/test/run.mjs --quick      # the client's touch, keyboard and login checks
 node web/engine/test/all.mjs              # the engine worker: vm sandbox, JavaScriptCore, Chrome, the bots' glue (about 10 min)
 node web/engine/bots/test/all.mjs         # the bot library (most of an hour; --full adds the long simulations)

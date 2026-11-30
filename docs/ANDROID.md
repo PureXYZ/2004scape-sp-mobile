@@ -676,9 +676,26 @@ Rendering (app-test `--soak`, 2 runs each, the display mostly at 120 Hz):
 | Varrock West, 500 bots, standing / walking | 43 / 37 fps; 70 / 113 frames a minute over 50 ms | 49.5 / 40 fps; 3 / 7 over 50 ms |
 | Memory, 500 bots | the renderer 410-465 MB, the app about 210 MB | the renderer 360-380 MB |
 
-Walking is held by the CPU (the 3D draw about 20 ms a frame on one core, the renderer's main thread at a full core), not
-by the GPU: no frame took 100 ms or more (the emulator's canvas rate-limiter stalls do not happen on the phone's GPU, so
-client patch 0026's whole frames are fine there). Detail: Low is the README's advice for a slower phone.
+Those rows were measured before client patch 0037 and with a walk that pauses between steps, which hid the real cost:
+while the camera moved, every frame drew the whole 3D scene in about 39 ms of JavaScript (the renderer's main thread on
+a big core at its top frequency, the phone cool), 24-28 frames a second (GitHub issue #1). With the rasterizer's
+WebAssembly module (ARCHITECTURE.md §6.3), `app-test --soak crowd-500` (500 bots, walking without a pause, release
+bundles, main and then the patch; the patch's rows twice more):
+
+| | Before | With patch 0037 |
+|---|---|---|
+| Lumbridge's courtyard, standing / walking | 50.1 / 28.2 fps; walking 1,234 frames a minute over 33 ms | 51.3 / 49.6-50.1 fps; 50-77 over 33 ms |
+| Varrock West bank, standing / walking | 50.2 / 28.3 fps; 71 / 130 frames a minute over 50 ms | 51.3 / 49.9-50.3 fps; 1 / 3-4 over 50 ms |
+| The 3D draw while walking | 30 ms | 14-17 ms |
+| A full frame with 30-40 players in view | 39-44 ms (24 fps moving) | 21-24 ms (about 43 fps) |
+
+Of the frames the client draws while it cannot keep up, about 80 % used to reach the screen (`dumpsys SurfaceFlinger
+--latency` of the game's layer); 97-99 % do now. Android holds the app's frames to 60 a second on this phone (the
+default for an `appCategory` game), so the client's 50 show for one or two refreshes of 16.7 ms each. What is left:
+crossing into a new map region rebuilds the scene in one step of the game's logic, about 0.55 s on this phone (as
+upstream; the 2004 client showed "Loading - please wait" for it). No frame took 100 ms or more otherwise (the
+emulator's canvas rate-limiter stalls do not happen on the phone's GPU, so client patch 0026's whole frames are fine
+there). Detail: Low is still the README's advice for a slower phone.
 
 Not yet verified on a phone: OEM keyboards and voice typing (composing IMEs), a real hardware keyboard and the
 gesture-navigation swipe-down; the Touch feedback intensity levels as felt; the SEVERE thermal threshold reached for real

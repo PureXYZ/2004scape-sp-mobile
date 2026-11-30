@@ -43,6 +43,9 @@ const BARE = flag('bare');
 // --platform android (Chrome only): the page as the Android app runs it (android-stub.mjs: LostCityNative, the
 // Android user agent, the Medium Phone AVD's 914x411 at 2.625, an 800x360 world; patch 0026 then sends whole frames)
 const PLATFORM = opt('platform', 'ios');
+// --raster on|off|any: with the rasterizer's WebAssembly module (client patch 0037; the run fails if the build's frames
+// are not drawn by it), without it (the JavaScript, as on a browser without WebAssembly), or whatever the build does
+const RASTER = opt('raster', 'any');
 fs.mkdirSync(OUT, { recursive: true });
 
 const log = (...a) => console.log(`[rv ${new Date().toISOString().slice(11, 19)}]`, ...a);
@@ -57,7 +60,9 @@ async function runSession(engine, sessionName) {
     const saves = path.join(tmp, 'saves');
     const server = await serve({ port: PORT, root: GAME, saves, log: false, onLog: () => {}, routes: { '/client/client.js': async () => ({ body: clientSource, type: 'text/javascript; charset=utf-8' }) } });
     const settings = { seenHowToPlay: true, jmod: true, xpRate: 1, bots: session.bots, ...session.settings };
-    let inject = pageScript({ settings, impl: IMPL, touch: engine === 'webkit', bare: BARE, safe: PLATFORM === 'android' ? { top: 0, right: 0, bottom: 0, left: 0 } : undefined });
+    // (--raster off: host.js leaves the module out, as on a browser without WebAssembly)
+    const rasterOff = RASTER === 'off' ? `try { sessionStorage.setItem('lc-raster', 'off'); } catch {}\n` : `try { sessionStorage.removeItem('lc-raster'); } catch {}\n`;
+    let inject = rasterOff + pageScript({ settings, impl: IMPL, touch: engine === 'webkit', bare: BARE, safe: PLATFORM === 'android' ? { top: 0, right: 0, bottom: 0, left: 0 } : undefined });
     let d;
     if (engine === 'chrome') {
         const { openChrome } = await import('./chrome.mjs');
@@ -90,6 +95,12 @@ async function runSession(engine, sessionName) {
         }
         const ctx = { d, g, log, scale: SCALE, out: OUT, engine, session: sessionName, sleepScaled: ms => sleep(ms * SCALE) };
         await session.setup(ctx);
+        // which rasterizer the build's frames come from (client patch 0037): the WebAssembly module's when the page
+        // loaded it and the game's frame is in its memory. The oracle's reference is drawn into a plain array, so by
+        // the JavaScript either way: with 'wasm' every checked frame also compares the two.
+        result.raster = await d.eval(`(() => { const m = globalThis.__LC_RASTER__; const data = window.__client?.areaGame?.data; return m && data && data.buffer === m.memory.buffer ? 'wasm' : m ? 'wasm loaded, the frame not in it' : 'js'; })()`);
+        log(`rasterizer: ${result.raster}`);
+        if (RASTER === 'on' && result.raster !== 'wasm') throw new Error(`the build's frames are not the rasterizer module's (${result.raster}); --raster off runs without it`);
         if (PROBE) {
             const mod = await import(path.resolve(PROBE));
             result.probe = await mod.run(ctx);

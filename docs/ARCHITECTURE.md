@@ -90,6 +90,7 @@ title<crc> config<crc> interface<crc> media<crc>  jag archives, names embed sign
 versionlist<crc> textures<crc> wordenc<crc> sounds<crc>
 client/client.js [client.js.map]                  patched Client-TS bundle                          (client build)
 client/tinymidipcm.wasm  client/SCC1_Florestan.sf2                                                    (client build)
+client/raster.wasm                                the rasterizer's WebAssembly module (§6.3)        (client build)
 client/mapview.js  worldmap.jag                   the World map: MobileMapView (patch 0018) and its data (client build)
 cache/main_file_cache.dat  cache/main_file_cache.idx0..idx4    shared by client (OnDemand) and engine (engine build)
 engine/boot.js                                    module-worker bootstrap: preload VFS, then import engine.js (or engine-bots.js)
@@ -236,6 +237,9 @@ Before `client.js` is imported, the host page:
    100), which frees the instance; without WebAssembly (Lockdown Mode) there is none and the client decodes as upstream.
    The World map's page (`mapview.html`) does the same for `worldmap.jag` until its first map is ready.
 3. Sets `globalThis.lcHost` (API below).
+4. Instantiates `client/raster.wasm` and sets `globalThis.__LC_RASTER__` (its exports) and `__LC_RASTER_HOOKS__` (what
+   it calls back) when the page has WebAssembly (§6.3): the client reads them once, as its module loads, so
+   `client.js` is imported after that (`importClient`).
 
 Then it does `const { Client } = await import('./client/client.js'); window.__client = new Client(10, lowMemory, members)`
 (nodeId 10 and the Settings' detail and members choice — must match the engine's `node.id`/`node.members`; **Online**: the
@@ -284,6 +288,7 @@ Client fields the host touches at runtime (property names are preserved by esbui
 `web/client/build.mjs`, which fails the build if one disappears): `keyHeld[1..5]` (arrows, ctrl), `timeoutTimer`,
 `idleTimer`, `noTimeoutTimer` (reset on resume), `ingame`, `reconnecting`, `loginscreen`, `loginSelect`, `loginUser`,
 `loginPass`, `loginMes1/2`, `titleFlames`, `lastProgressPercent`, `errorLoading`/`errorHost`/`errorStarted` (the loader),
+`mouseTrackingInterval` (set once the last archive is unpacked: libbzip2 is let go then),
 `keyQueueReadPos/WritePos`, `nextMouseClick*` (the Login click), `chatInput`, `dialogInputOpen`, `dialogInput`,
 `socialInputOpen`, `socialInput`, `socialInputHeader`, `socialInputType` (a private message or a name), `reportAbuseInput`,
 `mainModalId`, `sideModalId` (the how-to card waits for no window), `reportAbuseComId`, `chatModalId`, `tfps`,
@@ -489,6 +494,63 @@ adds:
   (Tutorial Island's instructions are put away as by the chat button). Return and Space continue a dialogue that waits
   for "Click here to continue" (not while a chat line is typed). Return comes as `pressKey`; Space comes as typed text
   (`insertText(' ')`, through UIKit's text system) and otherwise types a space.
+
+### 6.3 The rasterizer's WebAssembly module (client patch 0037, `web/client/raster`)
+
+The client draws its 3D scene in software, as the 2004 client did: every triangle of every model and ground tile, span
+by span, into an Int32Array. With the camera still, patch 0029 draws again only what changed; while it moves, every
+frame draws all of it. In JavaScript that is 39 ms on a mid-range Android phone (a moto g (2025), a Cortex-A76 at
+2.4 GHz): 24 frames a second whenever you walk or turn the view. Chromium's V8 runs these loops of int32 arithmetic over
+typed arrays 2.4-3.5 times slower than the same loops as WebAssembly.
+
+`client/raster.wasm` (28 KB) is those loops as WebAssembly. Where the page has it, the client draws with it:
+
+| What | In the client | In the module |
+|---|---|---|
+| A triangle: `Pix3D.gouraudTriangle`, `flatTriangle`, `textureTriangle` and their span loops | each hands over when the frame being drawn is one of the module's and every argument is an int32 (`rasterReady`) | `drawGouraud`, `drawFlat`, `drawTexture`: the client's own lines, translated at build time |
+| A model's placement: the vertex transform, the faces' depth and priority sort, each face's triangles, the near plane's cut | `Model.rasterDraw` copies the model's arrays in | `drawModel` (0: it drew nothing, the JavaScript draws this one) |
+| The incremental render's recording and replay (patch 0029) | `Pix3D.incrTriangle`'s statics go with `drawModel`; `Pix3D.incrReplay` hands over | `record`, `replay` |
+| The game's frame against what its canvas shows, and to ImageData | `PixMap.drawChanges`, `prepareCanvas` | `changes`, `convert` |
+
+**Same pixels, by construction and by test.** The triangle functions are not a second implementation: the build
+translates the patched `Pix3D.ts` textually and refuses what it does not know. Where JavaScript's meaning is not
+int32's, the module keeps JavaScript's: `(a / b) | 0` with a zero divisor, a table read past its end (`undefined`), a
+blend's read past the frame, the cross products and the near-plane scalars that JavaScript computes as doubles. A
+span the JavaScript would write outside the frame (and drop) lands in padding. `drawModel` takes a model only when
+nothing in it needs JavaScript's handling of an out-of-range index or a thrown error, which it finds out before the
+first triangle. `web/client/test/raster.test.mjs` draws random triangles and models with both, and
+`web/test/render-verify --raster on` checks every frame of its scenarios against a JavaScript render.
+
+**One fixed memory.** The module's memory (about 44 MB of address space; a page costs memory once it is written) is
+never grown, so typed arrays over it stay attached, and the client's own arrays are such arrays (`graphics/Raster.ts`):
+`divTable`, `divTable2` and `colourTable`; the texel pool; the game's frame (`areaGame`), what its canvas shows and its
+ImageData; IncrRender's scratch frame, region, row limits and the two buffers of recorded triangles; and those of
+Model's static arrays that one draw can read as the draw before left them (the vertices' screen and view-space
+coordinates, the near plane cut's, the faces' flags and the priority lists), so that the module and the JavaScript,
+which take turns, always see what an all-JavaScript client would. Everything else (the other areas, sprites,
+models themselves) stays where it was, and a model drawn into an item's icon, the chatbox or the side panel is drawn
+by the JavaScript.
+
+**Without it** (no WebAssembly: Lockdown Mode; the module failing to load; `sessionStorage['lc-raster'] = 'off'`, the
+tests' switch) those arrays are plain arrays and every draw is the JavaScript's, exactly as before the patch.
+
+On the moto g with 500 bots (`app-test --soak crowd-500`, release bundles): walking without a pause 28 → 51 frames a
+second at Lumbridge's courtyard and 28 → 50 at Varrock West bank, frames over 33 ms from about 1,000 a minute to
+3-10; standing 50 → 51, frames over 50 ms at Varrock 71 → 1 a minute. With 30-40 players in view a full frame is
+21-24 ms where it was 39-44 (43 frames a second for 24 with the camera moving), and the incremental render's periodic
+full frames 38-44 → 23 ms. What is left of a full frame is half the module's work (textured spans most of it) and half
+JavaScript that stayed: animating the players' models, the scene's traversal, copying each model's arrays in.
+
+The same patch changes how the client's main loop waits between frames (`GameShell`'s `frameSleep`):
+
+- Its timer was set from the timer before it, which browsers hold to 4 ms at least, so a frame that left 1-3 ms
+  waited 4 (46 frames a second for 50). The timer is now set from a MessageChannel task, where it is not nested.
+- A loop that is behind (no time left to wait) used to wait those 4 ms anyway. It now waits for the page's next frame
+  instead (`requestAnimationFrame`, then a task; 34 ms at most): a frame the client draws reaches the screen only in
+  the browser's own frame after it, and a loop that goes straight on draws the next one over it first. On the phone,
+  walking in a crowd at 44 drawn frames a second, 34-36 were on screen (SurfaceFlinger's count; 27 of 38 with the old
+  timer); now 97-99 % of what is drawn is shown.
+- A hidden page keeps the plain timer, which the browser throttles.
 
 ## 7. Page ↔ native contract
 

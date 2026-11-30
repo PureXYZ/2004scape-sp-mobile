@@ -10,6 +10,7 @@ iPhone app; they apply to Android unchanged.
 <out>/client/mapview.js [mapview.js.map] the World map (patch 18: MobileMapView, upstream's 2004 map applet for touch)
 <out>/worldmap.jag                       its data, from the engine's data/pack/mapview/ (the engine's packer)
 <out>/client/tinymidipcm.wasm            from webclient src/3rdparty/tinymidipcm/
+<out>/client/raster.wasm                 the rasterizer's module (patch 37), made from the patched tree: raster/, below
 <out>/client/SCC1_Florestan.sf2          from the engine's public/client/
 <out>/crc                                40 bytes = engine CrcBuffer.data
 <out>/title410306098 … <out>/sounds-759577225   the 8 jag archives, named /<name><signed crc> as the client requests them
@@ -25,7 +26,8 @@ const summary = await buildClient({ out, debug = false, webclientDir, engineDir 
 node web/client/build.mjs --out build/Game [--debug] [--webclient <dir>] [--engine <dir>] [--json]
 ```
 
-Takes about 0.4 s. Output is deterministic (same inputs give byte-identical client.js and map). Steps:
+Takes about 0.4 s (about 20 s more the first time, and whenever the rasterizer's module has to be compiled again).
+Output is deterministic (same inputs give byte-identical client.js, map and raster.wasm). Steps:
 
 1. **Cache-derived files.** Reads `engine/data/pack/main_file_cache.*` with a port of engine `FileStream.read`,
    builds `/crc` exactly as `CrcTable.makeCrcs()` does and the 8 archives as `web.ts` serves them
@@ -42,6 +44,7 @@ Takes about 0.4 s. Output is deterministic (same inputs give byte-identical clie
 3. **Source tree.** Copies `webclient/{src,tsconfig.json,package.json}` to `build/tmp/client/work-<mode>/` and
    `git apply`s `patches/*.patch` in order. Before applying anything it runs `--check`; on failure it reports the
    patch, git's message, the base/current commit drift and how to rebase.
+   Then the rasterizer's module is made from that tree (`raster/gen.mjs`, below).
 4. **Overrides.** `overrides/<path>` stands in for `<webclient>/<path>`, through an esbuild resolve plugin (a true
    alias, so source maps show the override files). A `#/` import of a module that exists only in overrides is
    an addition. The build fails if a patch touches an overridden file, or if an override is never used.
@@ -62,6 +65,26 @@ Takes about 0.4 s. Output is deterministic (same inputs give byte-identical clie
    and the jags. Deletes only stale *jag-named* files from `out/`.
 
 The returned summary has the CRCs, sizes, commit, patch and override lists, and OnDemand counts, for `build-info.json`.
+
+## The rasterizer's module (`raster/`, patch 37)
+
+`client/raster.wasm` draws the 3D scene in place of the client's JavaScript wherever the page has WebAssembly, with the
+same pixels (docs/ARCHITECTURE.md §6.3 says why and what the client does with it). It is AssemblyScript, compiled by the
+pinned `assemblyscript` in `web/node_modules`, and is made of three parts in one file:
+
+| Part | What |
+|---|---|
+| `prelude.ts` | By hand: the layout of the module's one fixed memory (every address the client uses is an export), the statics the triangle functions read, the helpers that keep JavaScript's meaning (`idiv` for `(a / b) \| 0`, `col`/`dv` for a table read past its end, `rd` for a blend's read past the frame's), the incremental render's recording (`record`), PixMap's two loops (`changes`, `convert`). |
+| Pix3D's triangle functions | **Generated at build time** by `gen.mjs` from the patched tree's `dash3d/Pix3D.ts`: `gouraudTriangle`, `flatTriangle`, `textureTriangle` (each from its `// lc-raster: body` line on) and their span loops, translated line for line. The translation is textual and narrow: types, `this.x`/`Pix2D.x` to the module's statics, the divisions, the table reads. It fails the build on anything it does not know, so a patch that changes those functions either translates or is refused. |
+| `model.ts` | By hand: `Model.worldRender2` from its vertex loop on, `render2`, `render3`, `render3ZClip` (`drawModel`), and `Pix3D.incrReplay` (`replay`). `drawModel` returns 0, having drawn nothing, for anything the JavaScript handles by reading `undefined` or in a catch block, and the client then runs the JavaScript. A change to those methods in a patch needs the same change here: `test/raster.test.mjs` compares the two. |
+
+```sh
+node web/client/raster/gen.mjs --tree build/tmp/client/work-release [--out raster.wasm] [--source raster.as.ts] [--no-cache]
+```
+
+The optimizer takes about 20 s, so `buildRaster` keeps the module in `build/tmp/client/raster-cache/` under the hash of
+its source, the compiler's version and its options. `PAGES` in `gen.mjs` is the memory's size (64 KB pages, about
+44 MB of address space: only pages that are written cost memory); `prelude.ts`'s `END` must fit in it (the test checks).
 
 ## Overrides (whole modules, `overrides/src/...`)
 
@@ -111,6 +134,7 @@ Each patch file starts with its rationale (the commit message). Every changed li
 | 30 | online, the login key is the game server's | The login's RSA block is encrypted with `lcLoginKey()` (lcHost.server.rsa: the key the server's own client bundle carries, docs/ONLINE.md) when the host gives one, else with the build-time `LOGIN_RSAN`/`LOGIN_RSAE` exactly as before: offline, and for a server that kept the Engine-TS repo's key, the same packet byte for byte (checked: `test/run.mjs` §17). A wrong key is response 6 at login. |
 | 33 | music loops | A song plays again from its start when it ends, seamlessly: once tinymidipcm has rendered and flushed all of it and less than 2 s are left to play, `flush()` renders it again from its first message (`TinyMidiPCM.replay()`, no second parse: the wasm cannot free the parsed messages) and queues the buffers right after the last one. Upstream left looping out (commented out: "buggy with some midi files"), so the music stopped at a song's end: the server sends a song only on entering a map square whose song is another, and the client drops a MIDI_SONG of the song it has. A jingle (played without a fade: MIDI_JINGLE) still plays once, and the client's `nextMusicDelay` brings the song back. The song that is playing, sent again (only the music tab's Loop does: silence and the song once the server reckons it has ended), keeps playing instead of fading out and restarting. Music off, logout and another song stop it as before. |
 | 34 | music renders ahead only while it is needed | tinymidipcm rendered a song whole as soon as it started (about 19× real time) and queued all of it as AudioBuffers: 176 KB a second of music, 33 MB for a median song, peaks of 70-170 MB around song changes in `test/music.test.mjs`. While a song plays its render now stops once 20 s are queued and goes on when 10 s are left (`renderAheadLow`/`High`, the render's `shouldWait`): the same chunks in the same order, in bursts at the same speed, so the buffers are the same few seconds long; at most about 25 s of music is held. A new song starts on a fresh synth (`tsf_close` + `tsf_load_memory` from the copy `setSoundfont` made, about 2 ms): `tsf_reset` only ends quickly the voices sounding at that moment, so a song began with whatever the previous render had reached, which with the limit would be the previous song's middle (upstream: its end, unless the song changed within seconds; then the old song's notes went on into the new one). A loop keeps `tsf_reset`. |
+| 37 | the 3D scene drawn by WebAssembly, and a frame loop that waits as long as it asks | On a mid-range Android phone a full 3D frame took 39 ms of JavaScript (24 fps whenever the camera moved: GitHub issue #1); V8 runs these loops 2.4-3.5× slower than WebAssembly. With `globalThis.__LC_RASTER__` (the module above, instantiated by host.js before the client is imported; `graphics/Raster.ts`) the client draws the scene with it: `Pix3D`'s three triangle entry points hand a triangle over when the frame is one of the module's and every argument is an int32 (`rasterReady`/`rasterSync`), `Model.rasterDraw` hands over a whole placement (its arrays copied in; back to the JavaScript when the module returns 0), `Pix3D.incrReplay` a replay, `PixMap` its compare and convert loops. `divTable`, `divTable2`, `colourTable`, the texel pool, the game's frame with `shown` and its ImageData, IncrRender's scratch frame, region and row tables, the recorded triangles, and the static arrays of Model that a draw can read as the draw before left them (`vertexScreen*`, `vertexViewSpace*`, `clipped*`, `faceNearClipped`, `faceClippedX`, `tmpPriorityFaces`, `tmpPriority10/11FaceDepth`) are typed arrays over the module's memory; without the module they are plain arrays and everything runs as before. `GameShell`'s `frameSleep` sets the loop's timer from a MessageChannel task (no 4 ms clamp on a nested timer), and a loop that is behind waits for the page's next frame (`requestAnimationFrame`, then a task) so that the frame it drew is shown before the next is drawn over it (97-99 % of drawn frames on screen, from about 80 %). The moto g, 500 bots, release bundles: walking without a pause 28 → 51 fps at Lumbridge and 28 → 50 at Varrock West; with 30-40 players in view a full frame 39-44 → 21-24 ms; the incremental render's full frames 38-44 → 23 ms. `sessionStorage['lc-raster'] = 'off'` (read by host.js) leaves the module out. |
 
 What the client asks of `lcHost` (ARCHITECTURE.md §6):
 - `keyboard.show()`, `keyboard.hide()` and `keyboard.isShown()`. These take no arguments; the host derives the
@@ -155,6 +179,7 @@ node web/client/test/typecheck.mjs && node web/client/test/run.mjs --quick
 node web/client/test/typecheck.mjs          # tsc --noEmit: patched+overrides vs upstream; fails on any new diagnostic
 node web/client/test/run.mjs [--quick] [--debug] [--no-engine] [--engine-bundle <dir>] [--engine-layout auto|old|new]
 node web/client/test/serve.mjs --game <dir> # just serve a Game dir + stub page on :47400 (manual poking)
+node web/client/test/raster.test.mjs [--triangles 60000] [--models 40000] [--seed 1]   # patch 0037: the module against the JavaScript it stands in for (no browser, a few minutes)
 node --expose-gc web/client/test/music.test.mjs [--seeds 2] [--minutes 15]   # patch 0034: the music with and without its render-ahead limit (no browser, ~30 s)
 ```
 

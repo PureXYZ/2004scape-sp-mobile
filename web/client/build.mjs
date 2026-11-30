@@ -6,6 +6,7 @@
 //
 // Writes (docs/ARCHITECTURE.md §2):
 //   <out>/client/client.js [+ client.js.map in debug], <out>/client/tinymidipcm.wasm, <out>/client/SCC1_Florestan.sf2
+//   <out>/client/raster.wasm (the rasterizer's module: raster/gen.mjs)
 //   <out>/client/mapview.js [+ map] and <out>/worldmap.jag: the HUD's world map (MobileMapView, patch 0018)
 //   <out>/crc and <out>/<title|config|...><crc>: what the engine serves at those URLs (src/web.ts), derived from
 //   <engineDir>/data/pack/main_file_cache.* so that the client's CRC table always matches the engine's.
@@ -17,6 +18,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 
+import { buildRaster } from './raster/gen.mjs';
 import {
     DEFAULT_ENGINE_DIR,
     DEFAULT_WEBCLIENT_DIR,
@@ -44,6 +46,7 @@ const HOST_FIELDS = [
     'setTargetedFramerate', 'mainModalId', 'sideModalId', 'reportAbuseComId', 'chatModalId', 'isMenuOpen',
     'loginMes1', 'loginMes2', 'titleFlames', 'lastProgressPercent', 'keyQueue', 'keyQueueReadPos', 'keyQueueWritePos', 'nextMouseClickX',
     'nextMouseClickY', 'nextMouseClickTime', 'nextMouseClickButton', 'tfps', 'errorLoading', 'errorHost', 'errorStarted',
+    'mouseTrackingInterval',
     // the mobile HUD (patch 0011)
     'setSurfaceLayout', 'setViewportInsets', 'cancelPointer', 'cancelPointerOn', 'tapAt', 'hudState', 'hudChatLines', 'hudSetRun',
     'reconnecting',
@@ -192,6 +195,9 @@ export async function buildClient({ out, debug = false, webclientDir = DEFAULT_W
         log(`client: note: webclient is at ${head}, patches were made against ${base} (they still apply)`);
     }
 
+    // 3b. the rasterizer's WebAssembly module, from the tree's own triangle functions (patch 0037, raster/gen.mjs)
+    const raster = await buildRaster({ tree });
+
     // 4. versionlist check with the client's own bzip2 decoder (from the tree we just prepared)
     const { bunzip2 } = await import(pathToFileURL(path.join(tree, 'src/io/BZip2.js')).href);
     const versionlist = readJag(derived.jags.find(j => j.name === 'versionlist').data, bunzip2);
@@ -220,8 +226,9 @@ export async function buildClient({ out, debug = false, webclientDir = DEFAULT_W
             'process.env.LOGIN_RSAN': JSON.stringify(rsa.LOGIN_RSAN),
             'process.env.LOGIN_RSAE': JSON.stringify(rsa.LOGIN_RSAE),
             'process.env.BUILD_TIME': JSON.stringify(new Date().toISOString()),
-            // patch 0029: the incremental 3D render's verify mode (IncrRender.verify) is in debug builds only
-            LC_INCR_VERIFY: debug ? 'true' : 'false'
+            // patch 0029: the incremental 3D render's verify mode (IncrRender.verify) is in debug builds only. It draws
+            // every frame twice, so a debug build made to be profiled leaves it out (LC_INCR_VERIFY=0 in the environment)
+            LC_INCR_VERIFY: debug && process.env.LC_INCR_VERIFY !== '0' ? 'true' : 'false'
         },
         // release: minify whitespace/syntax/identifiers but never property names (the host reads client fields by
         // name) and drop console.*; debug: readable output, linked source map, console kept
@@ -316,6 +323,7 @@ export async function buildClient({ out, debug = false, webclientDir = DEFAULT_W
         fs.writeFileSync(`${mapOutfile}.map`, mapMap.contents);
     }
     fs.copyFileSync(input.wasm, path.join(clientDir, 'tinymidipcm.wasm'));
+    fs.writeFileSync(path.join(clientDir, 'raster.wasm'), raster.wasm);
     fs.copyFileSync(input.worldmap, path.join(out, 'worldmap.jag')); // (MapView fetches /worldmap.jag)
     fs.copyFileSync(input.sf2, path.join(clientDir, 'SCC1_Florestan.sf2'));
 
@@ -342,6 +350,7 @@ export async function buildClient({ out, debug = false, webclientDir = DEFAULT_W
         overrides,
         clientJsBytes: js.contents.length,
         mapviewJsBytes: mapJs.contents.length,
+        rasterWasmBytes: raster.wasm.length,
         sourcemapBytes: map ? map.contents.length : 0,
         crcs: derived.crcs,
         crcHash: derived.hash,

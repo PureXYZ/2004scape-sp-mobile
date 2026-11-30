@@ -4287,8 +4287,10 @@
         const now = performance.now();
         runMs += Math.min(now - lastWatch, 1000); // (a longer gap: the page was not running)
         lastWatch = now;
-        if (globalThis.__LC_BZIP2__ && (Number(c.lastProgressPercent) >= 100 || clientFailed(c))) {
-            delete globalThis.__LC_BZIP2__; // (the client has loaded its archives: libbzip2's instance and memory can go)
+        // (the client has loaded its archives: libbzip2's instance and memory can go. Not at 100 % alone: it reports that,
+        // waits 5 ms, and only then unpacks its last archive, wordenc; the mouse tracking's timer is what it starts next)
+        if (globalThis.__LC_BZIP2__ && ((Number(c.lastProgressPercent) >= 100 && c.mouseTrackingInterval) || clientFailed(c))) {
+            delete globalThis.__LC_BZIP2__;
         }
         watchLoader();
         if (bootNotice && worldReady() && loadingEl.hidden) {
@@ -4414,6 +4416,46 @@
         }
     }
 
+    // The rasterizer's WebAssembly module (client patch 0037: the 3D scene's triangles and the game canvas's frame;
+    // web/client/raster), in globalThis.__LC_RASTER__ before client.js is imported: the client's Raster reads it once,
+    // as the module loads. None without WebAssembly (Lockdown Mode) or when it does not load: the client then draws in
+    // JavaScript, as it did before, with the same pixels. sessionStorage 'lc-raster' = 'off' leaves it out (the tests'
+    // and the measurements' A/B: it survives a reload, not a launch).
+    async function loadRaster() {
+        if (typeof WebAssembly !== 'object' || WebAssembly === null) {
+            return;
+        }
+        try {
+            if (sessionStorage.getItem('lc-raster') === 'off') {
+                return;
+            }
+        } catch {
+            // (no sessionStorage: the module loads)
+        }
+        try {
+            const response = await fetch('client/raster.wasm');
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const abort = () => {
+                throw new Error('raster: abort');
+            };
+            // (what the module calls in the page: the client's Pix3D fills it in as it loads; see graphics/Raster.ts)
+            const hooks = { texels: null };
+            const texels = id => (hooks.texels ? hooks.texels(id) : 0);
+            const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), { env: { abort, texels } });
+            globalThis.__LC_RASTER__ = instance.exports;
+            globalThis.__LC_RASTER_HOOKS__ = hooks;
+        } catch (err) {
+            console.warn('[raster] client/raster.wasm did not load; the client draws in JavaScript', err);
+        }
+    }
+
+    // client.js, once the rasterizer's module is there (or is not to be had)
+    function importClient() {
+        return loadRaster().then(() => import('./client/client.js'));
+    }
+
     // What boot starts first, before the page builds its own controls: the world's boot in its worker, the client's
     // cache and client.js, so they load while the page lays itself out (client.js reads __LC_CACHE__ only once the Client
     // exists; the worker's messages wait for boot's first await, after all of the page's init). Null on a browser without
@@ -4424,7 +4466,7 @@
             // the client alone (its cache is LocalOnDemand's checked copy of the server's files, docs/ONLINE.md), and
             // the server's /crc once, for the words of a 502 (unreachable.check); no engine, so no iterator helpers needed
             const cache = loadClientCache();
-            const clientModule = import('./client/client.js');
+            const clientModule = importClient();
             cache.catch(() => {});
             clientModule.catch(() => {});
             return { cache, client: clientModule };
@@ -4438,7 +4480,7 @@
             return { engineError: err };
         }
         const cache = loadClientCache();
-        const clientModule = import('./client/client.js');
+        const clientModule = importClient();
         cache.catch(() => {});
         clientModule.catch(() => {});
         return { cache, client: clientModule };
