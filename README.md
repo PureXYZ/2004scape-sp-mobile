@@ -202,10 +202,11 @@ Android's backup.
 run at 50 fps, but expect more battery use and warmth on long sessions at 500 or more (Settings › World says so too).
 Lower Settings › World › Bots, then tap **Restart to apply**, if the phone gets warm.
 
-**The game stutters when I walk.** On a slower phone, set Settings › World › **Detail: Low**, then tap **Restart to
-apply**. The world loses its ground decorations (rugs and the like) and some floor texture, and walking gets much
-smoother: on a moto g (2025) with 500 bots, frames over 50 ms went from about 110 to 7 a minute while walking, and
-standing went from 43 to 49 fps. Fewer bots help too.
+**The game stutters when I walk.** Update to 1.3.0 or later first: it draws the 3D world with WebAssembly, and a moto g
+(2025) with 500 bots walks at 50 fps instead of 28. On a phone slower still, set Settings › World › **Detail: Low**, then
+tap **Restart to apply**. The world loses its ground decorations (rugs and the like) and some floor texture, and walking
+gets smoother (on that moto g before 1.3.0, frames over 50 ms went from about 110 to 7 a minute while walking). Fewer
+bots help too. The FPS counter in the top left corner shows how smoothly it runs.
 
 **Can I play online with friends?** Yes, on a Lost City server one of you runs, at home or on the internet: see
 [online mode](docs/ONLINE.md). Lost City's official worlds are not supported (their client and rules allow no other).

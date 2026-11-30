@@ -3,6 +3,40 @@
 All notable changes to 2004Scape. Versions follow `VERSION` (major.minor.patch); each one is a GitHub release `v<version>`
 with an Android APK and an iPhone IPA, with and without the bots' chat model.
 
+## [1.3.0] - 2026-11-29
+
+- **Much smoother on Android phones while you move.** Walking or turning the camera redraws the whole 3D world every
+  frame, and on a mid-range phone that took about twice as long as a frame may: the game dropped to the 20s whenever you
+  moved (GitHub issue #1). The drawing is now done by a WebAssembly module built from the game's own drawing code, which
+  the phone runs two to three times as fast, with exactly the same picture. On a moto g (2025) with 500 bots: walking
+  went from 28 to 50 frames a second at Lumbridge and at Varrock West bank, and in a thick crowd (30-40 players on
+  screen) from 24 to about 43. iPhones get the same module: an iPhone 13 mini already held 50 frames a second, and draws
+  a frame about 12 % faster. Where WebAssembly is switched off (Lockdown Mode) the game draws as before.
+- **No more hitch every second or two while standing still.** The frames that refresh the whole picture took 40 ms
+  on that phone; they take 23 now.
+- **Frames no longer go missing on the way to the screen.** When the phone could not keep up, about one frame in
+  five that the game drew was replaced by the next before it was shown. The game now waits for the screen's own
+  frame, and nearly every frame it draws is seen.
+- **The game keeps its 50 frames a second when a frame is nearly full.** The wait between two frames was at least
+  4 ms whatever it asked for, so a frame that took 17 of its 20 ms made the game run at 46 a second.
+- **FPS counter.** The frames a second the game draws show small and faint in the top left corner, beside the battery,
+  so you can see how smoothly it runs on your phone (about 50 when all is well, 30 with Frame rate 30). It is on by
+  default; Settings › Display › FPS counter hides it.
+- **Tested on a real Android phone.** Until now the Android app had only run on the emulator. On a moto g (2025)
+  (MediaTek Dimensity 6300, 4 GB, Android 16) everything works: starting up, logging in with the phone's keyboard,
+  chat, the camera cutout on either side, saves in the Files app, vibration and sound.
+- **Bot chat starts on Rules on Android phones with 4 GB of memory or less.** On such a phone the on-device chat model
+  rarely had the 1 GB it needs beside the game, and when it did, a reply took 6 to 10 seconds instead of about one, so
+  the bots mostly answered with their own lines anyway. You can still choose **On-device** in Settings › Bot chat, and a
+  choice you already made is kept. iPhones and Android phones with more memory are unchanged.
+- **A tip for slower phones.** If the game still stutters while you walk, set Settings › World › **Detail: Low** and tap
+  **Restart to apply**: the world loses its ground decorations (rugs and the like) and some floor texture, and walking
+  gets much smoother. On the moto g with 500 bots, before the WebAssembly drawing above, frames over 50 ms went from
+  about 110 to 7 a minute while walking, and standing went from 43 to 49 fps. Standing still, the game holds 50 fps
+  there at the default detail.
+- **The Android tests run on a real phone** (for builders): `android/test/all.mjs --serial <phone>` passes on a phone
+  as well as on the emulator (docs/ANDROID.md §9).
+
 ## [1.2.0] - 2026-11-03
 
 - **XP drops.** Your total XP shows under the orbs, left of the minimap, and each gain rises into it with its skill's
